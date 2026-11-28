@@ -45,6 +45,7 @@ add_executable(crow
     src/main.cpp
     db/database.cpp
     src/indexer/HTML_Parser.cpp
+    src/indexer/tokenizer.cpp
 )
 
 target_link_libraries(crow PRIVATE 
@@ -90,6 +91,11 @@ if(BUILD_TESTS)
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     )
 
+    # --------------------------------------------------------
+    # Indexer Tests
+    # --------------------------------------------------------
+
+    #html_parser_test
     add_executable(html_parser_test
     tests/indexer/main_HTML_Parser_test.cpp
     src/indexer/HTML_Parser.cpp
@@ -109,6 +115,53 @@ if(BUILD_TESTS)
     )
 
     set_tests_properties(html_parser_test PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    )
+
+    #tokenizer_test
+    add_executable(tokenizer_test
+    tests/indexer/main_tokenizer_test.cpp
+    src/indexer/tokenizer.cpp
+    )
+
+    target_link_libraries(tokenizer_test PRIVATE
+    LibXml2::LibXml2    
+    )
+ 
+    target_include_directories(tokenizer_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/indexer
+    )
+
+    add_test(
+    NAME tokenizer_test
+    COMMAND tokenizer_test
+    )
+
+    set_tests_properties(tokenizer_test PROPERTIES
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    )
+
+     #pipeline_to_tokenize_test
+    add_executable(pipeline_to_tokenize_test
+    tests/indexer/pipeline_to_tokenize_test.cpp
+    src/indexer/tokenizer.cpp
+    src/indexer/HTML_Parser.cpp
+    )
+
+    target_link_libraries(pipeline_to_tokenize_test PRIVATE
+    LibXml2::LibXml2    
+    )
+ 
+    target_include_directories(pipeline_to_tokenize_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/indexer
+    )
+
+    add_test(
+    NAME pipeline_to_tokenize_test
+    COMMAND pipeline_to_tokenize_test
+    )
+
+    set_tests_properties(pipeline_to_tokenize_test PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     )
 endif()
