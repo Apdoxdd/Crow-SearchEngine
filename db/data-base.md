@@ -2,6 +2,7 @@
     ### url frontier 
         - what the crawler saves to and what the indexer gets datafrom
         - saves:
+
                 1) normalizedurl -> unqique key
                 2) frequency -> how many times the link was mentioned
                 4) isCrawled, isIndex
@@ -15,10 +16,10 @@
         - what the indexer writes to 
         - saves:
                 1) id -> sha25 of the url 
-                2) title 
+                2) title? nah 
                 3) url 
                 4) content -> pages body text 
-                5) page_content_count -> number of meaningful words after cleaning
+                5) tokens_count -> number of meaningful words after cleaning
                 6) pageRank ?
 
     ### words
