@@ -46,6 +46,10 @@ public:
 			int limit,
 			std::vector<std::string>& urls 
 			);
-
-
+	
+	// INDEXER OPARTIONS
+	bool getRecordsToIndex(
+			int limit,
+			std::vector<html_url>& html_urls
+			);
 };

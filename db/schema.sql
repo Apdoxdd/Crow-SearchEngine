@@ -26,6 +26,19 @@ CREATE TABLE IF NOT EXISTS page_links(
 	FOREIGN KEY (target_id) REFERENCES frontier(id) ON DELETE CASCADE 
 	) WITHOUT ROWID;
 
+CREATE TABLE IF NOT EXISTS pages (
+	id INTEGER PRIMARY KEY
+		REFERENCES frontier(id) ON DELETE CASCADE,
+	url TEXT NOT NULL,
+
+	token_count INTEGER NOT NULL DEFAULT 0
+		CHECK (token_count >= 0),
+
+	pageRank REAL,
+
+	content TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_page_links_target
 ON page_links(target_id);
 
@@ -34,6 +47,38 @@ ON frontier(contentHash);
 
 CREATE INDEX IF NOT EXISTS idx_frontier_queue
 ON frontier(frequency DESC) WHERE isCrawled = 0;
+
+CREATE INDEX IF NOT EXISTS idx_frontier_index_queue
+ON frontier(id) WHERE isCrawled = 1 AND isIndexed = 0;
+
+CREATE TABLE IF NOT EXISTS tokens (
+	id INTEGER PRIMARY KEY,
+	term TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS postings (
+	token_id INTEGER NOT NULL
+		REFERENCES tokens(id),
+	page_id INTEGER NOT NULL
+		REFERENCES pages(id) ON DELETE CASCADE,
+
+	tf REAL NOT NULL
+		CHECK (tf > 0 AND tf <= 1),
+
+	title_count INTEGER NOT NULL DEFAULT 0
+		CHECK (title_count >= 0),
+	h1_count INTEGER NOT NULL DEFAULT 0
+		CHECK (h1_count >= 0),
+	h2_count INTEGER NOT NULL DEFAULT 0
+		CHECK (h2_count >= 0),
+
+	positions TEXT NOT NULL,
+
+	PRIMARY KEY (token_id, page_id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_postings_page
+ON postings(page_id);
 
 
 
