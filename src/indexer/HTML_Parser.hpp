@@ -1,5 +1,7 @@
 #ifndef HTML_PARSER_HPP
 #define HTML_PARSER_HPP
+#include <algorithm>
+#include <cstring>
 
 #include <libxml/HTMLparser.h>
 #include <libxml/tree.h>

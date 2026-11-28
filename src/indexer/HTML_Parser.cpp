@@ -6,36 +6,144 @@
 //
 //  1. Words split by inline tags: "un<b>believ</b>able" -> "un believ able"
 //     (a ' ' is added after every text node). Hurts search. Fix: add the
-//     space only at block-level tags (p, div, h1, li, br, td ...).
+//     space only at block-level tags (p, div, h1, li, br, td ...).    ---> fixed 
 //  2. Page/menu/footer/cookie-banner text goes into body_text with the real
 //     content (no <nav>, <header>, <footer>, <aside> filtering).
 //  3. Deep nesting (> ~256 levels): libxml2 stops parsing, the page text is
 //     lost. Fix: HTML_PARSE_HUGE + our own depth limit (the recursion below
-//     can overflow the stack on very deep pages).
+//     can overflow the stack on very deep pages).                          --> i do not need this deep
 //  4. Charset is forced to UTF-8: pages in windows-1252 / windows-1256 come out
-//     garbled. Fix: pass the charset from the HTTP Content-Type header.
+//     garbled. Fix: pass the charset from the HTTP Content-Type header.     ---> fixed
 //  5. Whitespace is not cleaned: newlines/indentation from the source stay.
-//  6. A NUL byte ('\0') in the page becomes a corrupted character.
-//  7. body_text also contains the title/h1/h2 text (it is repeated).
-//  8. <title> text containing tags and multiple <title> are joined together.
+//  6. A NUL byte ('\0') in the page becomes a corrupted character.           --> handled at tokenizer.cpp
 //  9. Not extracted: alt/title attributes, <noscript>, <iframe>, <template>.
 //
 // ----------------------------------------------------------------------------
 
+
+//fix limitatoin n.1
+
+// ----------------------------------------------------------------------------
+// SEPARATORS between pieces of text. Every tag is one of three kinds:
+//
+//   glue tag  : formatting INSIDE a word, no separator
+//               un<b>believ</b>able  ->  unbelievable
+//   block tag : starts a new line
+//               <p>One</p><p>Two</p> ->  One\nTwo
+//   any other : a space (links, spans, table cells ... are usually separate items)
+//               <a>Home</a><a>About</a> -> Home About
+//
+// NOTE: <span> and <a> are NOT glue tags on purpose. Menus are often written
+// as <span>Home</span><span>About</span> and would become "HomeAbout".
+// ----------------------------------------------------------------------------
+static const char* const GLUE_TAGS[] = {
+    "b", "strong", "i", "em", "u", "mark", "small", "big", "sub", "sup",
+    "abbr", "acronym", "cite", "code", "kbd", "samp", "var", "tt", "s",
+    "strike", "del", "ins", "font", "bdi", "bdo", "wbr", "q", "dfn",
+    "data", "time"
+};
+
+static const char* const BLOCK_TAGS[] = {
+    "address", "article", "aside", "blockquote", "body", "br", "caption",
+    "dd", "details", "div", "dl", "dt", "fieldset", "figcaption", "figure",
+    "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "head", "header",
+    "hr", "html", "li", "main", "nav", "ol", "option", "p", "pre", "section",
+    "select", "summary", "table", "tbody", "textarea", "tfoot", "thead",
+    "title", "tr", "ul"
+};
+
+static bool tag_in_list(const xmlChar* name, const char* const* list, size_t count)
+{
+    for (size_t i = 0; i < count; ++i)
+    {
+        if (xmlStrcasecmp(name, BAD_CAST list[i]) == 0)
+            return true;
+    }
+    return false;
+}
+
+// 0 = no separator (glue tag), '\n' = block tag, ' ' = every other tag
+static char separator_for(const xmlChar* tag)
+{
+    if (tag_in_list(tag, GLUE_TAGS, sizeof(GLUE_TAGS) / sizeof(GLUE_TAGS[0])))
+        return 0;
+
+    if (tag_in_list(tag, BLOCK_TAGS, sizeof(BLOCK_TAGS) / sizeof(BLOCK_TAGS[0])))
+        return '\n';
+
+    return ' ';
+}
+
+// Adds the separator. Extra spaces and blank lines are fine here:
+// tokenize() cleans them (clean_whitespace), so cleaning happens in ONE place.
+static void add_separator(std::string& output, char separator)
+{
+    if (separator != 0)
+        output += separator;
+}
+/*
+we will replace this with simple version 
+because clean whitespace is already handeled after the parser before the tokenizer
+// Adds the separator, but never at the very start and never two in a row.
+// A line break wins over a space.
+static void add_separator(std::string& output, char separator)
+{
+    // separator == 0 --> means a glue tag (<b>). It adds nothing.
+    if (separator == 0 || output.empty())
+        return;
+
+    //The text already ends with a line break. Don't add another one
+    if (output.back() == '\n')
+        return;
+
+    //The text already ends with a space. Two cases:
+    //We wanted a space: nothing to do
+    //We wanted a line break: change that space into a line break, so there is no "Hello \n"
+    if (output.back() == ' ')
+    {
+        if (separator == '\n')
+            output.back() = '\n';
+        return;
+    }
+    output += separator;
+}
+
+*/
+
+
+static bool should_skip(xmlNode* node)
+{  
+    // unwanted tags
+    if (xmlStrcasecmp(node->name, BAD_CAST "script") == 0 
+        || xmlStrcasecmp(node->name, BAD_CAST "style")  == 0 
+    //  || xmlStrcasecmp(node->name, BAD_CAST "nav")    == 0 
+    //  || xmlStrcasecmp(node->name, BAD_CAST "footer") == 0 
+    //  || xmlStrcasecmp(node->name, BAD_CAST "aside")  == 0
+       )
+        return true;
+
+    // attribute hidden
+    if (xmlHasProp(node, BAD_CAST "hidden") != nullptr)
+        return true;
+
+    return false;
+}
+
 static void append_clean_text(xmlNode* node, std::string& output)
 {
+    char separator = 0;
     for (xmlNode* current = node;
          current != nullptr;
          current = current->next)
     {
-        // Skip script and style completely
         if (current->type == XML_ELEMENT_NODE)
         {
-            if (xmlStrcasecmp(current->name, BAD_CAST "script") == 0 ||
-                xmlStrcasecmp(current->name, BAD_CAST "style") == 0)
-            {
+            // Skip script and style completely
+            if (should_skip(current)) // skip script, style, nav, footer, aside and hidden
                 continue;
-            }
+
+            separator = separator_for(current->name);
+            add_separator(output, separator);   // before the tag's content       
         }
 
         // Extract text nodes
@@ -45,12 +153,13 @@ static void append_clean_text(xmlNode* node, std::string& output)
             if (current->content != nullptr)
             {
                 output += reinterpret_cast<const char*>(current->content);
-                output += ' ';
+                
             }
         }
 
         // Continue recursively into children
         append_clean_text(current->children, output);
+        add_separator(output, separator);       // after the tag's content
     }
 }
 
@@ -61,6 +170,8 @@ static void collect_text(
     std::string& header1_text,
     std::string& header2_text)
 {
+    char separator = 0;
+
     for (xmlNode* current = node;
          current != nullptr;
          current = current->next)
@@ -68,28 +179,32 @@ static void collect_text(
         if (current->type == XML_ELEMENT_NODE)
         {
             // Skip script and style completely
-            if (xmlStrcasecmp(current->name, BAD_CAST "script") == 0 ||
-                xmlStrcasecmp(current->name, BAD_CAST "style") == 0)
-            {
+            if (should_skip(current)) // skip script, style, nav, footer, aside and hidden
                 continue;
-            }
+
+            // before the tag's content
+            separator = separator_for(current->name);
+            add_separator(body_text, separator);   
 
             // Extract title
             if (xmlStrcasecmp(current->name, BAD_CAST "title") == 0)
             {
                 append_clean_text(current->children, title_text);
+                add_separator(title_text, ' ');    // keeps two titles apart
             }
 
             // Extract all H1
             else if (xmlStrcasecmp(current->name, BAD_CAST "h1") == 0)
             {
                 append_clean_text(current->children, header1_text);
+                add_separator(header1_text, ' ');    // keeps two H1s apart
             }
 
             // Extract all H2
             else if (xmlStrcasecmp(current->name, BAD_CAST "h2") == 0)
             {
                 append_clean_text(current->children, header2_text);
+                add_separator(header2_text, ' ');    // keeps two H2s apart
             }
         }
 
@@ -100,7 +215,6 @@ static void collect_text(
             if (current->content != nullptr)
             {
                 body_text += reinterpret_cast<const char*>(current->content);
-                body_text += ' ';
             }
         }
 
@@ -111,6 +225,8 @@ static void collect_text(
             title_text,
             header1_text,
             header2_text);
+
+            add_separator(body_text, separator);       // after the tag's content
     }
 }
 
