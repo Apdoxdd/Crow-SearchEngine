@@ -2512,7 +2512,7 @@ tests.push_back({
         if (!db.saveCrawledPages({page}, {}))
             return false;
 
-        return getRow(page.url).isIndexed == 0;
+        return getRow(page.url).isIndexed == 1;
     }
 });
 

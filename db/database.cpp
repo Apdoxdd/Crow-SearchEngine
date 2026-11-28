@@ -86,7 +86,8 @@ bool database::saveCrawledPages(
             		"html = excluded.html, "
             		"contentHash = excluded.contentHash, "
             		"isCrawled = 1, "
-            		"isIndexed = 0 "
+            		"isIndexed = CASE WHEN contentHash IS excluded.contentHash "
+	            	"            THEN isIndexed ELSE 0 END "
             		"RETURNING id;"
         	);
 
@@ -95,6 +96,17 @@ bool database::saveCrawledPages(
             		_db,
             		"UPDATE frontier SET isCrawled = 1, isIndexed = 1 WHERE url = ?;"
         	);
+        	// the stored page text and postings describe the OLD content: remove them
+		// when this url comes back with a different hash. "IS NOT" also matches a
+		// NULL hash, and nothing happens if the url is new or unchanged.
+		// postings go with it (ON DELETE CASCADE)
+		SQLite::Statement dropStalePage(
+			_db,
+			"DELETE FROM pages WHERE id = ("
+			"    SELECT id FROM frontier WHERE url = ?1 AND contentHash IS NOT ?2"
+			");"
+		);
+
 
 		// when inserting a url after it was discovered (not yet crawled) so we only insert urls that are unique`
         	SQLite::Statement insertUrl(
@@ -196,6 +208,13 @@ bool database::saveCrawledPages(
 
         		continue;
     			}
+    			// runs before the upsert overwrites the old hash. hash is bound as a BLOB
+			dropStalePage.bind(1, page.url);
+			dropStalePage.bind(2, page.contentHash.data(),
+					static_cast<int>(page.contentHash.size()));
+			dropStalePage.exec();
+			dropStalePage.reset();
+
 
     			savePage.bind(1, page.url);
     			savePage.bind(2, page.html.data(), static_cast<int>(page.html.size()));

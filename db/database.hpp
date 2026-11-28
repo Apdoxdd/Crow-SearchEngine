@@ -50,6 +50,6 @@ public:
 	// INDEXER OPARTIONS
 	bool getRecordsToIndex(
 			int limit,
-			std::vector<html_url> html_urls
+			std::vector<html_url>& html_urls
 			);
 };
