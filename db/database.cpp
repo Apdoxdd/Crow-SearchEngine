@@ -1,4 +1,5 @@
 #include "database.hpp"
+#include "SQLiteCpp/Column.h"
 #include "SQLiteCpp/Transaction.h"
 
 #include <fstream>
@@ -12,6 +13,30 @@
 #include <vector>
 #include <unordered_set>
 #include <algorithm>
+#include <utility>
+
+namespace 
+{
+	// read a blob column byte by byte and skip null blobs -> turn into string 
+	std::string blobToString(const SQLite::Column& column)
+	{
+		if (column.isNull())
+			return {};
+
+		const void *data = column.getBlob();
+		if (!data)
+			return {};
+
+		return std::string(
+				static_cast<const char*> (data),
+				static_cast<std::size_t>(column.getBytes())
+				);
+
+	}
+
+}
+
+				
 
 
 database::database(const std::string& dbPath, const std::string& schemaPath, db_mode mode)
@@ -392,4 +417,81 @@ bool database::getUrlsToCrawl(
 		return false;
 	}
 }
+
+bool database::getPagesToIndex(int limit, std::vector<page_to_index>& pages)
+{
+	/* returns up to 'limit' pages that were crawled but not indexed yet
+	 * 	oldest first (lowest id), so nothing waits forever
+	 * returns true if the query worked (even if there is nothing to index)
+	 * returns false only if a db error happened, pages is empty in that case
+	 * only reads, never changes the db, so it also works on a read_only connection
+	 */
+
+	// start from a clean output so old contents never leak into the result
+	pages.clear();
+
+	if (limit <= 0)
+		return true;
+
+	try 
+	{
+		////////////////////////////////// QUERY ////////////////////////////////////
+		// "isCrawled = 1 AND isIndexed = 0" matches the partial index
+		// idx_frontier_index_queue, so sqlite walks only the pending rows and never
+		// scans the whole table (html included). ORDER BY id follows the index
+		// order, so there is no sort. duplicate-content urls are saved with
+		// isIndexed = 1, so they never show up here
+
+		SQLite::Statement query(
+				_db,
+				"SELECT id, url, html, contentHash FROM frontier "
+				"WHERE isCrawled = 1 AND isIndexed = 0 "
+				"ORDER BY id "
+				"LIMIT ?;"
+				);
+		query.bind(1, limit);
+
+		////////////////////////////////// READ-ROW ////////////////////////////////////
+		/// we reserve a small vector as html can be large to not overwhelm memory -> CHANGE IF YOU WANNA MAKE LIMIT BIGGER
+
+		pages.reserve(std::min<std::size_t>(static_cast<std::size_t>(limit), 256));
+		while (query.executeStep())
+		{
+			page_to_index page;
+
+			page.id 	 = query.getColumn(0).getInt64();
+			page.url	 = query.getColumn(1).getString();
+			page.html	 = blobToString(query.getColumn(2));
+			page.contentHash = blobToString(query.getColumn(3));
+
+			pages.push_back(std::move(page));
+		}
+		return true;
+		
+
+	}
+	catch (const SQLite::Exception& e)
+	{
+		// partial results must not be handed out as if they were complete
+		pages.clear();
+
+		std::cerr << "getPagesToIndex SQLite error " << e.getErrorCode()
+		          << " (extended " << e.getExtendedErrorCode() << "): "
+		          << e.what() << '\n';
+		return false;
+	}
+	catch (const std::exception& e)
+	{
+		pages.clear();
+
+		std::cerr<<"getPagesToIndex failed: "<<e.what()<<std::endl;
+		return false;
+	}
+
+
+
+
+}
+
+
 

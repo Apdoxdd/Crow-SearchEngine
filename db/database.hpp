@@ -3,12 +3,22 @@
 #include <SQLiteCpp/SQLiteCpp.h>
 
 #include <string>
+#include <cstdint>
 #include <vector>
 
 enum class db_mode
 {
 	read_write,   // crawler, indexer
 	read_only     // query engine
+};
+
+// what the indexer reads: a crawled page that still needs indexing
+struct page_to_index
+{
+	std::int64_t id;            // frontier id, becomes pages.id
+	std::string url;
+	std::string html;
+	std::string contentHash;    // the version the indexer was handed
 };
 
 struct html_url 
@@ -48,8 +58,8 @@ public:
 			);
 	
 	// INDEXER OPARTIONS
-	bool getRecordsToIndex(
+	bool getPagesToIndex(
 			int limit,
-			std::vector<html_url>& html_urls
+			std::vector<page_to_index>& pages
 			);
 };

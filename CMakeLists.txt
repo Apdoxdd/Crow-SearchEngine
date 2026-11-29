@@ -164,6 +164,29 @@ if(BUILD_TESTS)
     set_tests_properties(pipeline_to_tokenize_test PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     )
+
+    add_executable(db_indexer_tests
+        tests/db/db_indexer_tests.cpp
+        db/database.cpp
+    )
+
+    target_link_libraries(db_indexer_tests PRIVATE
+        SQLiteCpp
+    )
+
+    target_include_directories(db_indexer_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/db
+    )
+
+    add_test(
+        NAME db_indexer_tests
+        COMMAND db_indexer_tests
+    )
+
+    set_tests_properties(db_indexer_tests PROPERTIES
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    )
+
 endif()
 
 
