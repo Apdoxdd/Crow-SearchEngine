@@ -118,11 +118,12 @@ std::string getIndexerPlan()
     SQLite::Database inspect(INDEXER_DB_PATH.string(), SQLite::OPEN_READONLY);
 
     // must match the SQL inside getPagesToIndex()
-    SQLite::Statement plan(
+        SQLite::Statement plan(
         inspect,
         "EXPLAIN QUERY PLAN "
         "SELECT id, url, html, contentHash FROM frontier "
         "WHERE isCrawled = 1 AND isIndexed = 0 "
+        " AND html IS NOT NULL AND contentHash IS NOT NULL "
         "ORDER BY id "
         "LIMIT 100;"
     );
@@ -541,29 +542,40 @@ tests.push_back({
     }
 });
 
-// A crawled row with NULL html / NULL hash can only come from manual edits,
-// but it must read as empty strings instead of crashing.
+// A crawled row with NULL html and/or NULL hash can only come from manual edits.
+// It can't be indexed (and its hash can't guard the update), so the query never
+// returns it, and it must not use up a slot of 'limit' either.
 tests.push_back({
-    "getPagesToIndex: NULL html and hash read as empty strings",
+    "getPagesToIndex: rows with NULL html or hash are skipped",
     [&]()
     {
         removeDbFiles(INDEXER_DB_PATH);
         database q(INDEXER_DB_PATH.string(), SCHEMA_PATH.string());
 
+        // ids 1, 2, 3: both NULL, only html, only hash
         execIndexerSql(
             "INSERT INTO frontier (url, isCrawled) "
-            "VALUES ('https://example.com/idx-null', 1);"
+            "VALUES ('https://example.com/idx-null-both', 1);"
+            "INSERT INTO frontier (url, isCrawled, html) "
+            "VALUES ('https://example.com/idx-null-hash', 1, x'3C703E');"
+            "INSERT INTO frontier (url, isCrawled, contentHash) "
+            "VALUES ('https://example.com/idx-null-html', 1, x'01');"
         );
+
+        // id 4: a healthy page saved after them
+        if (!q.saveCrawledPages({IDX_P1}, {}))
+            return false;
 
         std::vector<page_to_index> pages;
 
-        if (!q.getPagesToIndex(10, pages) || pages.size() != 1)
+        // limit 1: if a broken row took the slot, this would come back empty
+        if (!q.getPagesToIndex(1, pages) || pages.size() != 1)
             return false;
 
         return
-            pages[0].url == "https://example.com/idx-null" &&
-            pages[0].html.empty() &&
-            pages[0].contentHash.empty();
+            pages[0].url == IDX_P1.url &&
+            pages[0].html == IDX_P1.html &&
+            pages[0].contentHash == IDX_P1.contentHash;
     }
 });
 

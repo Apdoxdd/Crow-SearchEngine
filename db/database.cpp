@@ -446,13 +446,14 @@ bool database::getPagesToIndex(int limit, std::vector<page_to_index>& pages)
 				_db,
 				"SELECT id, url, html, contentHash FROM frontier "
 				"WHERE isCrawled = 1 AND isIndexed = 0 "
+				" AND html IS NOT NULL AND contentHash IS NOT NULL " 
 				"ORDER BY id "
 				"LIMIT ?;"
 				);
 		query.bind(1, limit);
 
 		////////////////////////////////// READ-ROW ////////////////////////////////////
-		/// we reserve a small vector as html can be large to not overwhelm memory -> CHANGE IF YOU WANNA MAKE LIMIT BIGGER
+		/// perserve before to no re-grow vector
 
 		pages.reserve(std::min<std::size_t>(static_cast<std::size_t>(limit), 256));
 		while (query.executeStep())
