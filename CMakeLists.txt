@@ -34,6 +34,11 @@ set(SQLITECPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(SQLITECPP_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 add_subdirectory(third-party/sqlite-cpp EXCLUDE_FROM_ALL)
 
+# snowball (stemmer)
+add_subdirectory(third-party/snowball EXCLUDE_FROM_ALL)
+
+
+
 configure_file(
     ${CMAKE_SOURCE_DIR}/db/schema.sql 
     ${CMAKE_BINARY_DIR}/db/schema.sql 
@@ -52,6 +57,7 @@ target_link_libraries(crow PRIVATE
     CURL::libcurl 
     LibXml2::LibXml2 
     SQLiteCpp
+    Snowball::libstemmer
 )
 target_include_directories(crow PRIVATE
         ${CMAKE_SOURCE_DIR}/src/indexer
