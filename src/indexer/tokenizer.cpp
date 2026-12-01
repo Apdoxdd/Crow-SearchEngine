@@ -1,7 +1,9 @@
 #include "tokenizer.hpp"
 #include <cctype>
+#include <unordered_set>
 // C++ after tozenizer will go  to c will drop at stopwords
 // we drop numbers --> 2026  disapear
+
 
 bool is_digit(char c)
 {
@@ -38,43 +40,8 @@ size_t invisible_char_length(const std::string& s, size_t i)
     return 0;
 }
 
-void clean_whitespace(std::string& input)
-{
-    std::string cleaned;
-    cleaned.reserve(input.size());
-
-    bool pending_space = false;    // we saw whitespace but haven't written it yet
-    bool pending_newline = false;  // and that whitespace had a newline in it
-
-    for (char c : input)
-    {
-        if (c == ' ' || c == '\t' || c == '\n' || c == '\r')
-        {
-            pending_space = true;
-            if (c == '\n')
-                pending_newline = true;
-        }
-        else
-        {
-            // write ONE separator before the next real character
-            // (nothing at the very start of the text)
-            if (pending_space && !cleaned.empty())
-                cleaned += pending_newline ? '\n' : ' ';
-
-            pending_space = false;
-            pending_newline = false;
-            cleaned += c;
-        }
-    }
-
-    input = cleaned;   // whitespace at the very end is dropped automatically
-}
-
 std::vector<token> tokenize(std::string& input)
-{
-    //loop and clean white spaces first 
-
-    clean_whitespace(input);    
+{  
     // keep only numbers if it aprars in the middle of the word
     //  like 1st --> st
     //  python3 --> python
@@ -155,3 +122,4 @@ std::vector<token> tokenize(std::string& input)
 
     return tokens;
 }
+
