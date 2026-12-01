@@ -6,6 +6,7 @@
 #include <SQLiteCpp/SQLiteCpp.h>
 #include <libxml/HTMLparser.h>
 #include <libstemmer.h>
+#include <zlib.h>
 
 int main() {
     std::cout << "libcurl:   " << curl_version() << '\n';
@@ -14,5 +15,6 @@ int main() {
     sb_stemmer* s = sb_stemmer_new("english", "UTF_8");
 std::cout << "snowball: " << (s ? "OK" : "FAILED") << "\n";
 sb_stemmer_delete(s);
+std::cout << "zlib: " << zlibVersion() << "\n";
     return 0;
 }
