@@ -72,7 +72,8 @@ CREATE TABLE IF NOT EXISTS postings (
 	h2_count INTEGER NOT NULL DEFAULT 0
 		CHECK (h2_count >= 0),
 
-	positions TEXT NOT NULL,
+	word_positions TEXT NOT NULL,
+	char_positions TEXT NOT NULL,
 
 	PRIMARY KEY (token_id, page_id)
 ) WITHOUT ROWID;
