@@ -131,7 +131,7 @@ void indexer::index()
     }
 }
 
-bool decompress_html(std::string& data)
+bool indexer::decompress_html(std::string& data)
 {
     constexpr size_t MAX_SIZE = 5 * 1024 * 1024;  // 5 MB
 
