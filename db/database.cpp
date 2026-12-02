@@ -14,6 +14,9 @@
 #include <unordered_set>
 #include <algorithm>
 #include <utility>
+#include <charconv>
+#include <cmath>
+#include <functional>
 
 namespace 
 {
@@ -32,6 +35,58 @@ namespace
 				static_cast<std::size_t>(column.getBytes())
 				);
 
+	}
+
+	//turns the positons returned by the indexer from ints {0, 1, 5, 6} into string as "0,1,5,6"
+	void joinInts(const std::vector<size_t>& values, std::string& out)
+	{
+		out.clear();
+
+		// the longest int is "18446744073709551615" (20 chars), so 20 can never overflow
+		char buffer[20];
+
+		for (std::size_t i = 0; i < values.size(); ++i)
+		{
+			if (i != 0)
+				out += ',';
+
+			const auto result = std::to_chars(buffer, buffer + sizeof(buffer), values[i]);
+			out.append(buffer, result.ptr);
+		}
+	}
+
+
+
+	// why a posting can't be stored, or nullptr if it is fine.
+	// these are the rules the schema enforces (counts >= 0, weight >= 0), found
+	// here first so one bad posting skips ITS PAGE instead of failing the batch,
+	// plus the one SQL can't check: both lists the same length.
+	// the order of the positions is not checked, and a size_t can't be negative
+	const char* postingProblem(const posting& p)
+	{
+		if (p.word_positions.empty())
+			return "no positions";
+
+		if (p.word_positions.size() != p.char_positions.size())
+			return "word_positions and char_positions differ in length";
+
+		if (p.title_count < 0 || p.h1_count < 0 || p.h2_count < 0)
+			return "negative title/h1/h2 count";
+
+		// isfinite rejects NaN and inf, which a plain "< 0" test would let through
+		if (!std::isfinite(p.weight) || p.weight < 0)
+			return "weight is negative or not a finite number";
+
+		return nullptr;
+	}
+	// a page can only be saved if it has the id and hash the guarded update needs.
+	// content may be empty (a page with zero tokens is legitimate)
+	bool isUsablePage(const indexed_page& page)
+	{
+		return page.id > 0 &&
+			!page.url.empty() &&
+			!page.contentHash.empty() &&
+			page.token_count >= 0;
 	}
 
 }
@@ -492,6 +547,290 @@ bool database::getPagesToIndex(int limit, std::vector<page_to_index>& pages)
 
 
 
+}
+
+bool database::saveIndexedPages(
+		const std::vector<indexed_page>& pages,
+		const std::vector<term_entry>& terms
+		)
+{
+	/* saves what the indexer built for a batch of pages, in one transaction:
+	 * 	pages    -> one row of 'pages' each, and the frontier row is marked indexed
+	 * 	terms    -> 'tokens' (one row per distinct term, reused if it exists) // a duplicate pair is dropped and the firt 1 kept
+	 * 	            and 'postings' (one row per term per page)
+	 *
+	 * returns true if the batch was committed, EVEN IF some pages were skipped
+	 * returns false only if a db error happened, nothing from the batch is stored HOPEFULLY NEVER HAPPENS BRO
+	 *
+	 * a page is skipped (it stays queued, getPagesToIndex hands it out again) when
+	 * 	- it was re-crawled while the indexer worked: the hash it was indexed with (doesnt really happen)
+	 * 	- doesnt drop if the positions are not ascending but drops if they the char and words postions arent the same size
+	 * 	- it, or one of its postings, is malformed: logged to stderr
+	 *
+	 * rules for the indexer 
+	 * 	- a (term, page) pair appears once in the batch: words that stem to the
+	 * 	  same term must be merged (positions and offsets sorted together) if a pair is duplicated it defaults to the first
+	 * 	- keep batches around 100 pages, the write lock is held for all of it
+	 * 	- if this returns false, retry the batch
+	 */
+
+	// nothing to save: a successful, empty answer
+	if (pages.empty())
+		return true;
+
+	try
+	{
+		////////////////////////////////// CHECK THE INPUT ////////////////////////////////////
+		// everything that can be wrong with the input is found here, before the
+		// write lock is taken, so a bad entry never costs the batch or the lock
+		// usablePages holds the ids of every page that is fine so far
+		std::unordered_set<std::int64_t> usablePages;
+		usablePages.reserve(pages.size());
+
+		for (const auto& page : pages)
+		{
+			if (!isUsablePage(page))
+			{
+				std::cerr << "Skipping invalid indexed page: "
+				          << (page.url.empty() ? "<empty url>" : page.url) << '\n';
+				continue;
+			}
+
+			usablePages.insert(page.id);
+		}
+
+		// one bad posting condemns its whole page: a page saved without all of its, terms would be marked indexed and never fixed
+		// ids of the pages with any bad posting:
+		std::unordered_set<std::int64_t> brokenPages;
+		std::size_t strayPostings = 0;
+
+		for (const auto& entry : terms)
+		{
+			for (const auto& p : entry.postings)
+			{
+				if (!usablePages.count(p.page_id))
+				{
+					++strayPostings;    // its page is not in this batch, or was skipped above
+					continue;
+				}
+
+				const char* problem = entry.term.empty()
+					? "empty term"
+					: postingProblem(p);
+
+				// insert() is true only the first time, so each page is logged once
+				if (problem && brokenPages.insert(p.page_id).second)
+				{
+					std::cerr << "Skipping page " << p.page_id << ": bad posting for term \""
+					          << entry.term << "\" (" << problem << ")\n";
+				}
+			}
+		}
+
+		if (strayPostings > 0)
+		{
+			std::cerr << "Ignored " << strayPostings
+			          << " postings of pages that are not in this batch or were skipped\n";
+		}
+
+		// erased only now: doing it inside the loop would make the rest of a broken
+		// page's postings look like strays and be counted wrong
+		for (const auto id : brokenPages)
+			usablePages.erase(id);
+
+				////////////////////////////////// PREPARE ////////////////////////////////////
+		// BEGIN IMMEDIATE, never a plain BEGIN (it can fail with SQLITE_BUSY_SNAPSHOT
+		// when the crawler commits in between). waits up to busy_timeout for the lock
+		// the statements are prepared once and reused for every row
+		SQLite::Transaction transaction(_db, SQLite::TransactionBehavior::IMMEDIATE);
+
+		// THE GUARD: marks the page indexed ONLY if it is still the version the
+		// indexer read (same hash) and still waiting 0 changed rows = it was
+		// re-crawled meanwhile (or already saved) so the postings built from the
+		// old content must not be stored. the html is not needed any more, drop it
+		// the hash is bound as a BLOB, the column is a BLOB (text wouldnt match)
+		SQLite::Statement markIndexed(
+				_db,
+				"UPDATE frontier SET isIndexed = 1, html = NULL "
+				"WHERE id = ?1 AND contentHash = ?2 AND isCrawled = 1 AND isIndexed = 0;"
+				);
+
+		// if a page is already in Pages, just delete it, this is the new content
+		// on every retry. its postings go with it (ON DELETE CASCADE)
+		SQLite::Statement dropOldPage(
+				_db,
+				"DELETE FROM pages WHERE id = ?;"
+				);
+
+		SQLite::Statement insertPage(
+				_db,
+				"INSERT INTO pages (id, url, token_count, content) "
+				"VALUES (?, ?, ?, ?);"
+				);
+
+		SQLite::Statement findToken(
+				_db,
+				"SELECT id FROM tokens WHERE term = ?;"
+				);
+
+		// only for a new term. nobody else can insert it between the SELECT above
+		// and this INSERT because this transaction already holds the write lock
+		SQLite::Statement insertToken(
+				_db,
+				"INSERT INTO tokens (term) VALUES (?) "
+				"RETURNING id;"
+				);
+
+		// a (term, page) pair twice must not fail the batch: the first one written
+		// stays, the later ones are ignored (exec() returns 0 for them, counted below).
+		// ON CONFLICT names the primary key on purpose: "INSERT OR IGNORE" would also
+		// swallow a broken CHECK or NOT NULL, and those must still fail loudly
+		SQLite::Statement insertPosting(
+				_db,
+				"INSERT INTO postings "
+				"(token_id, page_id, weight, title_count, h1_count, h2_count, "
+				" word_positions, char_positions) "
+				"VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+				"ON CONFLICT(token_id, page_id) DO NOTHING;"
+				);
+
+		// id of a term, creating the row if it is new. most terms already exist after
+		// the first batches, so look first: a SELECT only reads, an upsert would
+		// rewrite the row typeshii
+		auto tokenIdOf = [&](const std::string& term) -> std::int64_t
+		{
+			findToken.bind(1, term);
+
+			if (findToken.executeStep())
+			{
+				const std::int64_t id = findToken.getColumn(0).getInt64();
+				findToken.reset();
+				return id;
+			}
+			findToken.reset();
+
+			insertToken.bind(1, term);
+
+			if (!insertToken.executeStep())
+			{
+				insertToken.reset();
+				throw std::runtime_error("Failed to create token: " + term);
+			}
+
+			const std::int64_t id = insertToken.getColumn(0).getInt64();
+			insertToken.reset();
+			return id;
+		};
+
+				////////////////////////////////// SAVE PAGES ////////////////////////////////////
+		// pages go first: a posting's page_id is a foreign key to pages(id).
+		// savedPages holds the ids of the pages that REALLY got saved, it is what
+		// decides which postings are written below. it can be smaller than
+		// usablePages: a page can be valid and still be stale
+		std::unordered_set<std::int64_t> savedPages;
+		savedPages.reserve(usablePages.size());
+
+		for (const auto& page : pages)
+		{
+			// invalid, or condemned by one of its postings: stays queued
+			if (!usablePages.count(page.id))
+				continue;
+
+			markIndexed.bind(1, page.id);
+			markIndexed.bind(2, page.contentHash.data(),
+					static_cast<int>(page.contentHash.size()));
+			const int changed = markIndexed.exec();
+			markIndexed.reset();
+
+			// re-crawled meanwhile (or already saved): leave it queued, its postings
+			// are skipped below because it never enters savedPages
+			if (changed == 0)
+				continue;
+
+			dropOldPage.bind(1, page.id);
+			dropOldPage.exec();
+			dropOldPage.reset();
+
+			// content can be large: bindNoCopy hands sqlite the string itself instead
+			// of a copy. safe because 'page' outlives the exec() right below
+			insertPage.bind(1, page.id);
+			insertPage.bind(2, page.url);
+			insertPage.bind(3, page.token_count);
+			insertPage.bindNoCopy(4, page.content);
+			insertPage.exec();
+			insertPage.reset();
+
+			savedPages.insert(page.id);
+		}
+
+		////////////////////////////////// SAVE TERMS AND POSTINGS ////////////////////////////////////
+		// the two texts are reused for every posting, they keep their capacity
+		std::string wordText;
+		std::string charText;
+		std::size_t duplicatePosting = 0;
+
+		// every page was skipped: no term needs to be touched
+		if (!savedPages.empty())
+		{
+			for (const auto& entry : terms)
+			{
+				// the token row is created at the FIRST posting that is really written,
+				// so a term whose pages were all skipped leaves no empty token behind.
+				// ids start at 1, so 0 means "not looked up yet"
+				std::int64_t tokenId = 0;
+
+				for (const auto& p : entry.postings)
+				{
+					// the page was skipped (stale, invalid or condemned)
+					if (!savedPages.count(p.page_id))
+						continue;
+
+					if (tokenId == 0)
+						tokenId = tokenIdOf(entry.term);
+
+					joinInts(p.word_positions, wordText);
+					joinInts(p.char_positions, charText);
+
+					insertPosting.bind(1, tokenId);
+					insertPosting.bind(2, p.page_id);
+					insertPosting.bind(3, p.weight);
+					insertPosting.bind(4, p.title_count);
+					insertPosting.bind(5, p.h1_count);
+					insertPosting.bind(6, p.h2_count);
+					insertPosting.bindNoCopy(7, wordText);
+					insertPosting.bindNoCopy(8, charText);
+					// 0 changed rows = this (term, page) pair was already written
+					if (insertPosting.exec() == 0)
+						duplicatePosting++;
+
+					insertPosting.reset();
+				}
+			}
+		}
+		if (duplicatePosting > 0)
+		{
+			std::cerr << "Ignored " << duplicatePosting
+			          << " duplicate (term, page) postings, the first one was kept\n";
+		}
+
+		transaction.commit();
+		return true;
+
+
+	}
+	catch (const SQLite::Exception& e)
+	{
+		// the transaction object dies without commit: the whole batch is rolled back
+		std::cerr << "saveIndexedPages SQLite error " << e.getErrorCode()
+		          << " (extended " << e.getExtendedErrorCode() << "): "
+		          << e.what() << '\n';
+		return false;
+	}
+	catch (const std::exception& e)
+	{
+		std::cerr << "saveIndexedPages failed: " << e.what() << std::endl;
+		return false;
+	}
 }
 
 

@@ -31,9 +31,9 @@ struct posting // a term holds a vector of those to build the inverted tree
 	
 	double weight = 0;
 
-	std::vector<int> word_positions;
-	std::vector<int> char_positions;
-	// both of the same size and ascending
+	std::vector<size_t> word_positions;
+	std::vector<size_t> char_positions;
+	// both of the same size
 };
 
 // the db gets a vector of these entries those build the indexed tree
