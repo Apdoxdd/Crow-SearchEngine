@@ -33,10 +33,6 @@ jobs:
         if: runner.os == 'Windows'
         run: cmake -S . -B build
 
-        - name: Install deps (macOS)
-          if: runner.os == 'macOS'
-          run: brew install libidn2 libpsl
-
       - name: Build
         run: cmake --build build --config Release -j4
 
