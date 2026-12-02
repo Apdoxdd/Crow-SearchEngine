@@ -58,8 +58,11 @@ configure_file(
 add_executable(crow 
     src/main.cpp
     db/database.cpp
+    src/indexer/indexer.cpp
+    src/indexer/Normalizer.cpp
     src/indexer/HTML_Parser.cpp
     src/indexer/tokenizer.cpp
+    src/indexer/stemmer.cpp
 )
 
 target_link_libraries(crow PRIVATE 
@@ -162,10 +165,14 @@ if(BUILD_TESTS)
     tests/indexer/pipeline_to_tokenize_test.cpp
     src/indexer/tokenizer.cpp
     src/indexer/HTML_Parser.cpp
+    src/indexer/stemmer.cpp
     )
 
     target_link_libraries(pipeline_to_tokenize_test PRIVATE
-    LibXml2::LibXml2    
+    LibXml2::LibXml2
+    Snowball::libstemmer
+    ZLIB::ZLIB    
+    
     )
  
     target_include_directories(pipeline_to_tokenize_test PRIVATE
