@@ -26,10 +26,10 @@ struct posting // a term holds a vector of those to build the inverted tree
 	std::int64_t page_id = 0; // same is the page_to_index id 
 
 	int title_count = 0; // how many times the token was mentioned in the title
-	double weight = 0;
 	int h1_count = 0;
 	int h2_count = 0;
 	
+	double weight = 0;
 
 	std::vector<int> word_positions;
 	std::vector<int> char_positions;

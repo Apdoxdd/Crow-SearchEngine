@@ -62,8 +62,8 @@ CREATE TABLE IF NOT EXISTS postings (
 	page_id INTEGER NOT NULL
 		REFERENCES pages(id) ON DELETE CASCADE,
 
-	tf REAL NOT NULL
-		CHECK (tf > 0 AND tf <= 1),
+	weight REAL NOT NULL
+		CHECK (weight >= 0),
 
 	title_count INTEGER NOT NULL DEFAULT 0
 		CHECK (title_count >= 0),
