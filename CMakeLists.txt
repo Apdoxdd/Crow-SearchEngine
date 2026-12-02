@@ -37,6 +37,15 @@ add_subdirectory(third-party/sqlite-cpp EXCLUDE_FROM_ALL)
 # snowball (stemmer)
 add_subdirectory(third-party/snowball EXCLUDE_FROM_ALL)
 
+# zlib
+set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)   # for newer zlibl
+add_subdirectory(third-party/zlib EXCLUDE_FROM_ALL)
+target_include_directories(zlibstatic INTERFACE
+    ${CMAKE_SOURCE_DIR}/third-party/zlib
+    ${CMAKE_BINARY_DIR}/third-party/zlib
+)
+add_library(ZLIB::ZLIB ALIAS zlibstatic)
+
 
 
 configure_file(
@@ -58,6 +67,7 @@ target_link_libraries(crow PRIVATE
     LibXml2::LibXml2 
     SQLiteCpp
     Snowball::libstemmer
+    ZLIB::ZLIB
 )
 target_include_directories(crow PRIVATE
         ${CMAKE_SOURCE_DIR}/src/indexer
