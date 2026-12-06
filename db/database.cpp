@@ -86,8 +86,9 @@ namespace
 		return page.id > 0 &&
 			!page.url.empty() &&
 			!page.contentHash.empty() &&
-			page.token_count >= 0; &&
-			page.l2_norm >= 0
+			page.token_count >= 0 &&
+			std::isfinite(page.l2_norm) &&
+			page.l2_norm >= 0;
 	}
 
 }
@@ -660,7 +661,7 @@ bool database::saveIndexedPages(
 		// on every retry. its postings go with it (ON DELETE CASCADE)
 		SQLite::Statement dropOldPage(
 				_db,
-				"DELETE FROM paes WHERE id = ?;"
+				"DELETE FROM pages WHERE id = ?;"
 				);
 
 		SQLite::Statement insertPage(
@@ -733,8 +734,10 @@ bool database::saveIndexedPages(
 
 		for (const auto& page : pages)
 		{
-			// invalid, or condemned by one of its postings: stays queued
-			if (!usablePages.count(page.id))
+			// invalid, or condemned by one of its postings: stays queued.
+			// isUsablePage is asked again because usablePages only holds ids: an
+			// invalid entry that shares its id with a valid one would slip through
+			if (!isUsablePage(page) || !usablePages.count(page.id))
 				continue;
 
 			markIndexed.bind(1, page.id);
