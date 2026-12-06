@@ -86,7 +86,8 @@ namespace
 		return page.id > 0 &&
 			!page.url.empty() &&
 			!page.contentHash.empty() &&
-			page.token_count >= 0;
+			page.token_count >= 0; &&
+			page.l2_norm >= 0
 	}
 
 }
@@ -659,7 +660,7 @@ bool database::saveIndexedPages(
 		// on every retry. its postings go with it (ON DELETE CASCADE)
 		SQLite::Statement dropOldPage(
 				_db,
-				"DELETE FROM pages WHERE id = ?;"
+				"DELETE FROM paes WHERE id = ?;"
 				);
 
 		SQLite::Statement insertPage(
