@@ -1889,6 +1889,149 @@ tests.push_back({
     }
 });
 
+// Negative h1_count and h2_count are invalid, just like negative title_count.
+// Both pages must be skipped and neither term should be created.
+tests.push_back({
+    "saveIndexedPages: negative h1_count and h2_count skip their pages",
+    [&]()
+    {
+        removeDbFiles(INDEXER_DB_PATH);
+        database q(INDEXER_DB_PATH.string(), SCHEMA_PATH.string());
+
+        if (!seedPages(q))
+            return false;
+
+        const std::vector<term_entry> terms {
+            makeTerm("bad_h1", { makePosting(1, 0.5, {0}, {0}, 0, -1, 0) }),
+            makeTerm("bad_h2", { makePosting(2, 0.5, {0}, {0}, 0, 0, -1) })
+        };
+
+        return
+            q.saveIndexedPages({
+                makeIndexed(1, IDX_P1),
+                makeIndexed(2, IDX_P2)
+            }, terms) &&
+            scalar("SELECT COUNT(*) FROM pages;") == 0 &&
+            scalar("SELECT COUNT(*) FROM tokens;") == 0 &&
+            scalar("SELECT COUNT(*) FROM postings;") == 0 &&
+            scalar("SELECT COUNT(*) FROM frontier WHERE isIndexed = 0;") == 4;
+    }
+});
+
+
+// Multiple malformed postings for the same page must condemn that page only
+// once. A valid page sharing one of the terms must still be saved normally.
+tests.push_back({
+    "saveIndexedPages: multiple malformed postings condemn a page once",
+    [&]()
+    {
+        removeDbFiles(INDEXER_DB_PATH);
+        database q(INDEXER_DB_PATH.string(), SCHEMA_PATH.string());
+
+        if (!seedPages(q))
+            return false;
+
+        const std::vector<term_entry> terms {
+            makeTerm("shared", {
+                makePosting(1, 0.5, {0, 1}, {0}),  // malformed page 1
+                makePosting(2, 0.8, {0}, {0})      // valid page 2
+            }),
+            makeTerm("bad_only", {
+                makePosting(1, 0.5, {}, {})        // another malformed posting for page 1
+            })
+        };
+
+        if (!q.saveIndexedPages({
+                makeIndexed(1, IDX_P1),
+                makeIndexed(2, IDX_P2)
+            }, terms))
+            return false;
+
+        return
+            scalar("SELECT COUNT(*) FROM pages;") == 1 &&
+            scalar("SELECT COUNT(*) FROM pages WHERE id = 2;") == 1 &&
+            scalar("SELECT COUNT(*) FROM postings;") == 1 &&
+            scalar("SELECT COUNT(*) FROM tokens;") == 1 &&
+            scalar("SELECT COUNT(*) FROM tokens WHERE term = 'shared';") == 1 &&
+            scalar("SELECT COUNT(*) FROM tokens WHERE term = 'bad_only';") == 0 &&
+            postingWeight("shared", 2) == 0.8 &&
+            scalar("SELECT isIndexed FROM frontier WHERE id = 1;") == 0 &&
+            scalar("SELECT isIndexed FROM frontier WHERE id = 2;") == 1;
+    }
+});
+
+
+// Duplicate page IDs in one batch must not create duplicate database rows or
+// cause a failure. The first valid occurrence is the one that gets saved.
+tests.push_back({
+    "saveIndexedPages: duplicate page IDs in one batch are handled safely",
+    [&]()
+    {
+        removeDbFiles(INDEXER_DB_PATH);
+        database q(INDEXER_DB_PATH.string(), SCHEMA_PATH.string());
+
+        if (!seedPages(q))
+            return false;
+
+        const indexed_page first =
+            makeIndexed(1, IDX_P1, "first version", 2, 1.5);
+
+        const indexed_page duplicate =
+            makeIndexed(1, IDX_P1, "duplicate version", 5, 9.0);
+
+        const std::vector<term_entry> terms {
+            makeTerm("cat", { makePosting(1, 0.5, {0}, {0}) })
+        };
+
+        if (!q.saveIndexedPages({first, duplicate}, terms))
+            return false;
+
+        return
+            scalar("SELECT COUNT(*) FROM pages;") == 1 &&
+            textScalar("SELECT content FROM pages WHERE id = 1;") == "first version" &&
+            scalar("SELECT token_count FROM pages WHERE id = 1;") == 2 &&
+            realScalar("SELECT l2_norm FROM pages WHERE id = 1;") == 1.5 &&
+            scalar("SELECT COUNT(*) FROM postings;") == 1 &&
+            scalar("SELECT COUNT(*) FROM tokens;") == 1 &&
+            scalar("SELECT isIndexed FROM frontier WHERE id = 1;") == 1;
+    }
+});
+
+
+// A large indexed content string must survive the bindNoCopy/database write
+// and read back without truncation or modification.
+tests.push_back({
+    "saveIndexedPages: large indexed content round trip",
+    [&]()
+    {
+        removeDbFiles(INDEXER_DB_PATH);
+        database q(INDEXER_DB_PATH.string(), SCHEMA_PATH.string());
+
+        if (!seedPages(q))
+            return false;
+
+        std::string content;
+        content.reserve(4 * 1024 * 1024);
+
+        for (int i = 0; i < 4 * 1024; ++i)
+            content += std::string(1024, static_cast<char>('a' + (i % 26)));
+
+        if (!q.saveIndexedPages({
+                makeIndexed(1, IDX_P1, content, 1000, 25.5)
+            }, {}))
+            return false;
+
+        return
+            scalar("SELECT COUNT(*) FROM pages WHERE id = 1;") == 1 &&
+            scalar("SELECT length(CAST(content AS BLOB)) FROM pages WHERE id = 1;")
+                == static_cast<int>(content.size()) &&
+            textScalar("SELECT content FROM pages WHERE id = 1;") == content &&
+            scalar("SELECT token_count FROM pages WHERE id = 1;") == 1000 &&
+            realScalar("SELECT l2_norm FROM pages WHERE id = 1;") == 25.5 &&
+            scalar("SELECT isIndexed FROM frontier WHERE id = 1;") == 1;
+    }
+});
+
     // ========================================================
     // RUN TESTS
     // ========================================================
