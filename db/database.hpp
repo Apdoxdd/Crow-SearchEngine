@@ -52,6 +52,7 @@ struct indexed_page // returns which pages got indexed to save in the pages tabl
 	std::string url;
 	std::string contentHash;
 	int token_count = 0;
+	double l2_norm = 0.0;
 	std::string content; // body of the pargrah with h1, h2 headings, / the cleaned text the offsets were measured against; used for snippets
 
 };

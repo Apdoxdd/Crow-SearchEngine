@@ -664,8 +664,8 @@ bool database::saveIndexedPages(
 
 		SQLite::Statement insertPage(
 				_db,
-				"INSERT INTO pages (id, url, token_count, content) "
-				"VALUES (?, ?, ?, ?);"
+				"INSERT INTO pages (id, url, token_count, l2_norm, content) "
+				"VALUES (?, ?, ?, ?, ?);"
 				);
 
 		SQLite::Statement findToken(
@@ -756,7 +756,8 @@ bool database::saveIndexedPages(
 			insertPage.bind(1, page.id);
 			insertPage.bind(2, page.url);
 			insertPage.bind(3, page.token_count);
-			insertPage.bindNoCopy(4, page.content);
+			insertPage.bind(4, page.l2_norm);
+			insertPage.bindNoCopy(5, page.content);
 			insertPage.exec();
 			insertPage.reset();
 

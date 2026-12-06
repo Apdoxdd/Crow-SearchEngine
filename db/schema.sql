@@ -36,6 +36,9 @@ CREATE TABLE IF NOT EXISTS pages (
 
 	pageRank REAL,
 
+	l2_norm REAL,
+
+
 	content TEXT NOT NULL
 );
 
