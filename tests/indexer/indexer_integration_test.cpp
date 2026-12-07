@@ -539,7 +539,7 @@ int main()
     std::cout << "Tests failed: " << failed << '\n';
     std::cout << "============================\n";
 
-    return failed == 0 ? 0 : 1;
+    return !failed ;
 }
 
 

@@ -110,15 +110,16 @@ static void add_separator(std::string& output, char separator)
 
 */
 
+//fix limitatoin n.1
 
 static bool should_skip(xmlNode* node)
 {  
     // unwanted tags
     if (xmlStrcasecmp(node->name, BAD_CAST "script") == 0 
         || xmlStrcasecmp(node->name, BAD_CAST "style")  == 0 
-    //  || xmlStrcasecmp(node->name, BAD_CAST "nav")    == 0 
-    //  || xmlStrcasecmp(node->name, BAD_CAST "footer") == 0 
-    //  || xmlStrcasecmp(node->name, BAD_CAST "aside")  == 0
+      || xmlStrcasecmp(node->name, BAD_CAST "nav")    == 0 
+      || xmlStrcasecmp(node->name, BAD_CAST "footer") == 0 
+      || xmlStrcasecmp(node->name, BAD_CAST "aside")  == 0
        )
         return true;
 
@@ -250,7 +251,12 @@ void extract_html_sections(
     );
 
     if (!doc) return;
+    body_text.clear();
+    title_text.clear();
+    header1_text.clear();
+    header2_text.clear();
 
+    
     xmlNode* root = xmlDocGetRootElement(doc);
 
     if (root)
