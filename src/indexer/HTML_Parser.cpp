@@ -132,11 +132,11 @@ static bool should_skip(xmlNode* node)
 
 static void append_clean_text(xmlNode* node, std::string& output)
 {
-    char separator = 0;
     for (xmlNode* current = node;
          current != nullptr;
          current = current->next)
     {
+        char separator = 0;
         if (current->type == XML_ELEMENT_NODE)
         {
             // Skip script and style completely
@@ -171,12 +171,13 @@ static void collect_text(
     std::string& header1_text,
     std::string& header2_text)
 {
-    char separator = 0;
+    
 
     for (xmlNode* current = node;
          current != nullptr;
          current = current->next)
     {
+        char separator = 0;
         if (current->type == XML_ELEMENT_NODE)
         {
             // Skip script and style completely

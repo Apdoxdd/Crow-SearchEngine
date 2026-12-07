@@ -1138,7 +1138,7 @@ int main()
         if (passed)
         {
             std::cout << "All stemming tests passed!\n";
-            return 1;
+            return 0;
         }
 
         std::cout << "Some stemming tests failed!\n";

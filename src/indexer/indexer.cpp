@@ -52,73 +52,6 @@ indexer::posting_map indexer::index_page(indexed_page &page)
     return posting_map;
 }
 
-/*
-indexer::posting_map indexer::index_page(indexed_page &page)
-{
-    std::string title, h1, h2;
-    std::unordered_map<std::string, posting> posting_map;
-
-    std::cout << "\n========== INDEX_PAGE DEBUG ==========\n";
-
-    std::cout << "[Before extraction] HTML:\n"
-              << page.content << "\n";
-
-    std::string original_html = page.content;
-
-    extract_html_sections(
-        original_html,
-        page.content,
-        title,
-        h1,
-        h2
-    );
-
-    std::cout << "\n[After extraction] Body:\n"
-              << page.content << "\n";
-
-    std::cout << "\n[Extracted title]: " << title << "\n";
-    std::cout << "[Extracted h1]: " << h1 << "\n";
-    std::cout << "[Extracted h2]: " << h2 << "\n";
-
-    std::vector<token> tokens = normalizer.normalize(page.content);
-
-    std::cout << "\n[Normalizer output]\n";
-
-    for (const auto& t : tokens)
-    {
-        std::cout << "Word: " << t.word
-                  << " | Position: " << t.pos
-                  << " | Offset: " << t.offset
-                  << '\n';
-    }
-
-    std::cout << "\nTotal tokens: " << tokens.size() << "\n";
-    std::cout << "======================================\n";
-
-    page.token_count = tokens.size();
-
-    for (auto &t : tokens)
-    {
-        if (posting_map.find(t.word) == posting_map.end())
-        {
-            posting posting;
-            posting.page_id = page.id;
-            posting.word_positions.push_back(t.pos);
-            posting.char_positions.push_back(t.offset);
-            posting_map[t.word] = posting;
-        }
-        else
-        {
-            posting_map[t.word].word_positions.push_back(t.pos);
-            posting_map[t.word].char_positions.push_back(t.offset);
-        }
-    }
-
-    return posting_map;
-}
-*/
-
-
 void indexer::inverted_index_map_filler(posting_map &posting_map, inverted_index_map &inverted_index_map)
 {
     for (auto &term : posting_map)
@@ -154,7 +87,8 @@ void indexer::index(int batches_to_index)
     inverted_index_map inverted_index_map;          // word -> term
     std::vector<indexed_page> indexed_pages_vector; // terms only to be sent to the db
     std::vector<term_entry> inverted_index_vector;  // indexed pages with clean body text
-    
+    if (batches_to_index < 0)
+       batches_to_index = -1 ;// -1 is a flag that the loop is infinite
     while (batches_to_index)                                    // always index
     {
 
@@ -162,10 +96,17 @@ void indexer::index(int batches_to_index)
         inverted_index_map.clear();
         indexed_pages_vector.clear();
         inverted_index_vector.clear();
-        batches_to_index-- ;
+        if(batches_to_index != -1)
+            batches_to_index-- ;
         while (true) // ask for new pages until the db send some
             if (db.getPagesToIndex(BATCH_SIZE, pages_from_db))
                 break;
+            
+        if(pages_from_db.empty())
+            {
+                std::this_thread::sleep_for(std::chrono::seconds(10));
+                continue;
+            }
 
         for (auto &page : pages_from_db)
         {
@@ -187,6 +128,13 @@ void indexer::index(int batches_to_index)
             // posting_map is  word -> posting
             // each posting have the page_id, word_positions, char_positions
             posting_map cur_posting_map = index_page(cur_indexing_page); // set the cur_doc_map token counter
+
+            if(cur_posting_map.empty()) // if the page have zero valid token 
+            {
+                cur_indexing_page.content.clear();
+                indexed_pages_vector.push_back(cur_indexing_page); 
+                continue; // skip this page
+            }
             
             //add the finished page to the vector of indexed pages
             indexed_pages_vector.push_back(cur_indexing_page);
@@ -230,62 +178,5 @@ bool indexer::decompress_html(std::string& data)
 
     data.assign(reinterpret_cast<char*>(out.get()), outLen);
     return true;
-
-}
-
-
-// to test the pipeline
-
-void indexer::test_index_batch(std::vector<page_to_index> pages_from_db,
-                                std::vector<indexed_page>& indexed_pages_vector,
-                                std::vector<term_entry>& inverted_index_vector)
-{
-    // get pages from th db
-
-    // for loop
-    // for each paage call decompress_html on the html
-    // call index_page to get the doc_map for this page
-    // call inverted_index_filler to fill the inverted index map with the doc_map
-    // add the indexed page to the vector of indexed pages
-
-    // convert the inverted index map to the inverted index vector
-    // update the db with the indexed pages vector
-
-    //std::vector<page_to_index> pages_from_db;
-    inverted_index_map inverted_index_map;          // word -> term
-    //std::vector<indexed_page> indexed_pages_vector; // terms only to be sent to the db
-    //std::vector<term_entry> inverted_index_vector;  // indexed pages with clean body text
-    
-        for (auto &page : pages_from_db)
-        {
-            indexed_page cur_indexing_page;
-            cur_indexing_page.id = page.id;
-            cur_indexing_page.content = page.html;
-            cur_indexing_page.contentHash = page.contentHash;
-            cur_indexing_page.token_count = 0;
-            cur_indexing_page.url = page.url;
-
-            if(!decompress_html(cur_indexing_page.content))
-            {
-                //decompression error
-                cur_indexing_page.content.clear();
-                indexed_pages_vector.push_back(cur_indexing_page); 
-                continue; // skip this page
-            }
-
-            // posting_map is  word -> posting
-            // each posting have the page_id, word_positions, char_positions
-            posting_map cur_posting_map = index_page(cur_indexing_page); // set the cur_doc_map token counter
-            
-            //add the finished page to the vector of indexed pages
-            indexed_pages_vector.push_back(cur_indexing_page);
-
-            // fill the inverted_index_map with the cur_posting_map
-            inverted_index_map_filler(cur_posting_map, inverted_index_map);
-        }
-
-        // convert the map to vector
-        for (const auto &pair : inverted_index_map)
-            inverted_index_vector.push_back(pair.second);
 
 }

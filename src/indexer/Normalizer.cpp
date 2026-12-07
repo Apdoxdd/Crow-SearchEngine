@@ -11,6 +11,15 @@ std::vector<token> Normalizer::normalize(std::string& body)
 
     std::vector<token> tokens = tokenize(body);
 
+    // 1) remove all stopwords in one pass
+    std::erase_if(tokens, [this](const token& t) { return is_stopword(t.word); });
+
+    // 2) stem what is left
+    for (token& t : tokens)
+        stemmer.stem(t.word);
+    
+    /*
+    the above is mor efficient
     for ( int i =0 ; i < tokens.size() ; )
     {
         if ( is_stopword(tokens[i].word))
@@ -19,7 +28,8 @@ std::vector<token> Normalizer::normalize(std::string& body)
             continue;
         }
         stemmer.stem(tokens[i++].word);
-    }
+    }*/
+    
     return tokens;
 }
 
