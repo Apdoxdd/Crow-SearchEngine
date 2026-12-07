@@ -168,7 +168,7 @@ if(BUILD_TESTS)
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     )
 
-     #pipeline_to_tokenize_test
+    #pipeline_to_tokenize_test
     add_executable(pipeline_to_tokenize_test
     tests/indexer/pipeline_to_tokenize_test.cpp
     src/indexer/tokenizer.cpp
@@ -192,9 +192,39 @@ if(BUILD_TESTS)
     COMMAND pipeline_to_tokenize_test
     )
 
-    set_tests_properties(pipeline_to_tokenize_test PROPERTIES
+    #indexer_integration_test 
+    add_executable(indexer_integration_test 
+    tests/indexer/indexer_integration_test.cpp
+    src/indexer/tokenizer.cpp
+    src/indexer/HTML_Parser.cpp
+    src/indexer/stemmer.cpp
+    src/indexer/Normalizer.cpp
+    src/indexer/indexer.cpp
+    db/database.cpp
+    )
+
+    target_link_libraries(indexer_integration_test  PRIVATE
+    LibXml2::LibXml2
+    Snowball::libstemmer
+    ZLIB::ZLIB
+    SQLiteCpp    
+    
+    )
+ 
+    target_include_directories(indexer_integration_test  PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/indexer
+    ${CMAKE_SOURCE_DIR}/db
+    )
+
+    add_test(
+    NAME indexer_integration_test 
+    COMMAND indexer_integration_test
+    )
+
+    set_tests_properties(indexer_integration_test PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     )
+
 
     add_executable(db_indexer_tests
         tests/db/db_indexer_tests.cpp

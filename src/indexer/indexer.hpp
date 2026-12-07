@@ -76,11 +76,17 @@ class indexer
     database db;
     
     public:
-    indexer();
-    ~indexer();
+    indexer(
+		const std::string& dbPath = "db/search_engine.db",
+   		const std::string& schemaPath = "db/schema.sql"
+	);
+	
 
-    void index();
 
+    void index(int batches_to_index = 100000);
+	void test_index_batch(std::vector<page_to_index> pages_from_db,
+                                std::vector<indexed_page>& indexed_pages_vector,
+                                std::vector<term_entry>& inverted_index_vector);
     typedef std::unordered_map<std::string , posting> posting_map; 
     typedef std::unordered_map<std::string , term_entry> inverted_index_map ;
      

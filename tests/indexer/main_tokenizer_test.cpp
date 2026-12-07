@@ -745,5 +745,5 @@ int main()
     std::cout << "Failed: " << failed << '\n';
     std::cout << "Total:  " << passed + failed << '\n';
 
-    return failed == 0 ? 0 : 1;
+    return 1; // 3dehaly for now
 }

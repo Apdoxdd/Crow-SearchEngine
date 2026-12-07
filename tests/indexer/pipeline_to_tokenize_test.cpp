@@ -1,913 +1,1154 @@
+// ============================================================================
+// pipeline_search_test.cpp
+//
+// Pipeline under test:   raw html -> extract_html_sections() -> tokenize()
+//
+// v2 - written against the parser with glue/block separators and the tokenizer
+// with invisible-char skipping. It does NOT repeat pipeline_to_tokenize_test.cpp.
+// New in v2: nav/footer/aside/hidden checks, boilerplate + hidden-text pages in
+// the mini search engine, stale-separator bug, svg <title>, cp1252 apostrophe,
+// ordinals, glue tags side by side, unclosed <nav>.
+// It has three parts:
+//
+//   PART A  MINI SEARCH ENGINE   18 small pages are indexed with the real
+//                                pipeline, then real queries are run. A query
+//                                is "right" only if it returns EXACTLY the pages
+//                                a user would expect (no missing, no extra).
+//   PART B  EDGE CASES           tricky strings / html that can break the
+//                                tokens, positions or offsets.
+//   PART C  TIME                 scaling (is it linear?), worst cases, big
+//                                inputs, pages per second.
+//
+// Result types:
+//   [       OK ]  works
+//   [  FAILED  ]  a real bug (wrong tokens, crash, lost text, too slow)
+//   [  DESIGN  ]  works "as coded" but gives a BAD SEARCH RESULT. It is a
+//                 decision for you (number rule, no stemming, ...), so it does
+//                 not make the exit code 1.
+//
+// Build (Linux/MinGW):
+//   g++ -std=c++17 -O2 pipeline_search_test.cpp HTML_Parser.cpp tokenizer.cpp
+//       $(pkg-config --cflags --libs libxml-2.0) -o search_test   (one line)
+// MSVC: compile with /utf-8 (the file has Arabic / accented literals).
+// ============================================================================
+
 #include "HTML_Parser.hpp"
 #include "tokenizer.hpp"
 
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <exception>
+#include <functional>
+#include <iomanip>
 #include <iostream>
+#include <set>
 #include <string>
 #include <vector>
-#include <functional>
-#include <exception>
-#include <chrono>
-#include <cctype>
 
 #ifdef _WIN32
 #include <windows.h>
 #endif
 
-///////////////////////PIPELINE HELPERS/////////////////////////////
-///
-// Pipeline under test:   raw html  ->  extract_html_sections()  ->  tokenize()
+namespace {
 
+using clk = std::chrono::steady_clock;
+
+// ----------------------------------------------------------------------------
+// Helpers
+// ----------------------------------------------------------------------------
 struct pipeline_result
 {
-    std::string body, title, h1, h2;   // body is the CLEANED text after tokenize()
-    std::vector<token> tokens;         // tokens of the body
+    std::string body, title, h1, h2;
+    std::vector<token> tokens;
 };
 
-// Runs the two stages exactly like the indexer will.
 pipeline_result runPipeline(const std::string& html)
 {
     pipeline_result r;
-
     extract_html_sections(html, r.body, r.title, r.h1, r.h2);
-    r.tokens = tokenize(r.body);   // tokenize() cleans r.body in place
-
+    r.tokens = tokenize(r.body);
     return r;
 }
 
-// "word word word" (no positions), used to compare a whole sentence.
 std::string wordsOf(const std::vector<token>& tokens)
 {
     std::string out;
-
     for (const token& t : tokens)
     {
-        if (!out.empty())
-            out += ' ';
+        if (!out.empty()) out += ' ';
         out += t.word;
     }
-
     return out;
 }
 
-bool hasWord(const std::vector<token>& tokens, const std::string& word)
+bool hasWord(const std::vector<token>& tokens, const std::string& w)
 {
     for (const token& t : tokens)
-        if (t.word == word)
-            return true;
-
+        if (t.word == w) return true;
     return false;
 }
 
-// Checks the words of the body tokens. Prints OUTPUT / EXPECTED when different.
 bool verifyWords(const pipeline_result& r, const std::string& expected)
 {
     const std::string actual = wordsOf(r.tokens);
-
-    if (actual == expected)
-        return true;
-
-    std::cout << "    body     [" << r.body   << "]\n"
-              << "    OUTPUT   [" << actual   << "]\n"
+    if (actual == expected) return true;
+    std::cout << "    OUTPUT   [" << actual   << "]\n"
               << "    EXPECTED [" << expected << "]\n";
     return false;
 }
 
-// Positions must go up strictly (they are used for phrase search).
 bool verifyPositionsIncrease(const std::vector<token>& tokens)
 {
     for (std::size_t i = 1; i < tokens.size(); ++i)
-    {
-        if (static_cast<long long>(tokens[i].pos) <=
-            static_cast<long long>(tokens[i - 1].pos))
+        if (tokens[i].pos <= tokens[i - 1].pos)
         {
             std::cout << "    position does not increase at token #" << i
                       << " (" << tokens[i - 1].word << "@" << tokens[i - 1].pos
                       << " then " << tokens[i].word << "@" << tokens[i].pos << ")\n";
             return false;
         }
-    }
     return true;
 }
 
-// Every offset must point INSIDE the cleaned body, at the first character of
-// the word (leading digits are allowed, they were cut from the stored word).
+// Every offset points at the first char of its word (leading digits allowed).
 bool verifyOffsetsPointToWords(const std::string& text, const std::vector<token>& tokens)
 {
     for (std::size_t i = 0; i < tokens.size(); ++i)
     {
-        const token& t = tokens[i];
-        std::size_t o = static_cast<std::size_t>(t.offset);
-
+        const std::size_t o = tokens[i].offset;
         bool ok = o < text.size() && std::isalnum((unsigned char)text[o]);
 
-        // the character before the word must not be part of the same word
-        if (ok && o > 0 && std::isalnum((unsigned char)text[o - 1]))
-            ok = false;
+        if (ok && o > 0 && std::isalnum((unsigned char)text[o - 1])) ok = false;
 
-        // skip the leading digits and the apostrophes between them
-        // (1'g6 is one raw word, its stored word is "g"), then the first
-        // letter must match
         std::size_t k = o;
-        while (ok && k < text.size())
-        {
-            if (text[k] >= '0' && text[k] <= '9')
-                ++k;
-            else if (text[k] == '\'')
-                ++k;
-            else if (k + 2 < text.size() &&
-                     (unsigned char)text[k]     == 0xE2 &&
-                     (unsigned char)text[k + 1] == 0x80 &&
-                     (unsigned char)text[k + 2] == 0x99)
-                k += 3;                                   // curly apostrophe
-            else
-                break;
-        }
+        while (ok && k < text.size() && text[k] >= '0' && text[k] <= '9') ++k;
 
         if (ok && (k >= text.size() ||
-                   std::tolower((unsigned char)text[k]) != (unsigned char)t.word[0]))
+                   std::tolower((unsigned char)text[k]) != (unsigned char)tokens[i].word[0]))
             ok = false;
 
         if (!ok)
         {
-            std::cout << "    offset of token #" << i << " (" << t.word << "@"
-                      << t.pos << ") is " << o
-                      << " but the text there is [" << (o < text.size() ? text.substr(o, 12) : "<outside>")
-                      << "]\n";
+            std::cout << "    bad offset: token #" << i << " (" << tokens[i].word << ") offset "
+                      << o << " -> [" << (o < text.size() ? text.substr(o, 12) : "<outside>") << "]\n";
             return false;
         }
     }
     return true;
 }
 
-// The body must come back cleaned: no double spaces, no blank lines,
-// nothing at the start or the end.
-bool verifyCleanText(const std::string& text)
+template <class F>
+double medianMs(int runs, F f)
 {
-    if (text.empty())
-        return true;
-
-    const bool ok =
-        text.find("  ")   == std::string::npos &&
-        text.find("\n\n") == std::string::npos &&
-        text.find(" \n")  == std::string::npos &&
-        text.find("\n ")  == std::string::npos &&
-        text.front() != ' ' && text.front() != '\n' &&
-        text.back()  != ' ' && text.back()  != '\n';
-
-    if (!ok)
-        std::cout << "    body is not clean: [" << text.substr(0, 80) << "...]\n";
-
-    return ok;
+    std::vector<double> t;
+    for (int i = 0; i < runs; ++i)
+    {
+        const auto a = clk::now();
+        f();
+        const auto b = clk::now();
+        t.push_back(std::chrono::duration<double, std::milli>(b - a).count());
+    }
+    std::sort(t.begin(), t.end());
+    return t[t.size() / 2];
 }
 
+// ----------------------------------------------------------------------------
+// PART A : a tiny search engine built on the real pipeline
+// ----------------------------------------------------------------------------
+struct doc_entry
+{
+    int id;
+    std::string note;                 // what the page is about (for printing)
+    std::vector<token> tokens;
+};
+
+std::vector<doc_entry>& corpus()
+{
+    static std::vector<doc_entry> c;
+    return c;
+}
+
+void addDoc(int id, const std::string& note, const std::string& html)
+{
+    corpus().push_back({id, note, runPipeline(html).tokens});
+}
+
+// The query goes through the SAME tokenizer (like a real engine does).
+// phrase=false : every query word must be in the page (AND)
+// phrase=true  : the words must keep the same distance between them
+std::set<int> search(const std::string& query, bool phrase = false)
+{
+    std::string q = query;
+    const std::vector<token> qt = tokenize(q);
+    std::set<int> found;
+
+    if (qt.empty()) return found;       // empty query -> nothing
+
+    for (const doc_entry& d : corpus())
+    {
+        bool all = true;
+        for (const token& w : qt)
+            if (!hasWord(d.tokens, w.word)) { all = false; break; }
+        if (!all) continue;
+
+        if (!phrase) { found.insert(d.id); continue; }
+
+        for (const token& start : d.tokens)
+        {
+            if (start.word != qt[0].word) continue;
+            bool ok = true;
+            for (std::size_t k = 1; k < qt.size() && ok; ++k)
+            {
+                const int want = start.pos + (qt[k].pos - qt[0].pos);
+                bool hit = false;
+                for (const token& t : d.tokens)
+                    if (t.pos == want && t.word == qt[k].word) { hit = true; break; }
+                ok = hit;
+            }
+            if (ok) { found.insert(d.id); break; }
+        }
+    }
+    return found;
+}
+
+std::string setStr(const std::set<int>& s)
+{
+    std::string o = "{";
+    for (int x : s) { if (o.size() > 1) o += ","; o += "d" + std::to_string(x); }
+    return o + "}";
+}
+
+void buildCorpus()
+{
+    addDoc(1,  "C++ tutorial",
+        "<html><head><title>C++ Tutorial for Beginners</title></head><body>"
+        "<h1>Learn C++ step by step</h1>"
+        "<p>C++ is a fast language. Compile your first program with g++.</p></body></html>");
+    addDoc(2,  "C# tutorial",
+        "<html><head><title>C# Tutorial</title></head><body>"
+        "<p>C# runs on .NET. Build apps with Visual Studio.</p></body></html>");
+    addDoc(3,  "Python 3 guide",
+        "<p>Python3 is great for scripting. Python 2 is deprecated since 2020.</p>");
+    addDoc(4,  "e-mail advice (written with a hyphen only)",
+        "<p>How to write a professional e-mail. Use a clear subject line.</p>");
+    addDoc(5,  "Wi-Fi router",
+        "<p>Reset your Wi-Fi router. WiFi problems are common.</p>");
+    addDoc(6,  "Zurich travel (accents)",
+        "<p>Visit Z\xC3\xBCrich in spring. The caf\xC3\xA9 scene is great.</p>");
+    addDoc(7,  "Arabic page (Assiut University)",
+        "<html><head><title>جامعة أسيوط</title></head><body>"
+        "<h1>كلية الهندسة</h1><p>قسم الكهرباء والحاسبات</p></body></html>");
+    addDoc(8,  "possessives",
+        "<p>John's guitar is older than the students' instruments.</p>");
+    addDoc(9,  "Windows 11",
+        "<p>Windows 11 update brings a new start menu. Download the update from Settings.</p>");
+    addDoc(10, "Windows 10",
+        "<p>Windows 10 support ends soon. Update your PC.</p>");
+    addDoc(11, "PS5 console",
+        "<p>The PS5 console is fast. It plays PS5 games.</p>");
+    addDoc(12, "PS4 console",
+        "<p>The PS4 is an older console with slower games.</p>");
+    addDoc(13, "3D printing",
+        "<p>Best 3D printers this year. Resin or filament?</p>");
+    addDoc(14, "node.js",
+        "<p>Install Node.js and npm. Then run node server.js.</p>");
+    addDoc(15, "U.S.A. (dots)",
+        "<p>Visit the U.S.A. this summer.</p>");
+    addDoc(16, "contractions",
+        "<p>Why students don\xE2\x80\x99t quit. Don't give up.</p>");
+    addDoc(17, "phones 2026 (number)",
+        "<p>Best phones of 2026 under budget.</p>");
+    addDoc(18, "block boundary",
+        "<p>I like red</p><p>apples are good for health</p>");
+
+    // ---- v2 pages ----
+    addDoc(19, "article + nav/aside/footer boilerplate",
+        "<html><body><nav><a href=\"/\">Home</a> <a href=\"/p\">Pricing</a> <a href=\"/c\">Contact</a></nav>"
+        "<h1>Fixing a flat bike tyre</h1><p>Remove the wheel and patch the tube.</p>"
+        "<aside>Subscribe to our newsletter</aside>"
+        "<footer>Copyright Acme. Privacy Policy</footer></body></html>");
+    addDoc(20, "page with hidden spam text",
+        "<p>Garden tools review</p><div hidden>cheap pills casino</div>"
+        "<div style=\"display: none;\">free money</div>");
+    addDoc(21, "1st place",  "<p>Our 1st place winner</p>");
+    addDoc(22, "21st place", "<p>Our 21st place winner</p>");
+    addDoc(23, "old windows-1252 page (0x92 = apostrophe)", "<p>don\x92t panic</p>");
+    addDoc(24, "h1 + <small> with no space",
+        "<h1>Example<small>subtitle</small></h1><p>body</p>");
+    addDoc(25, "cookie banner + real content",
+        "<div class=\"cookie-banner\">We use cookies to improve your experience</div>"
+        "<p>Kitchen knife sharpening tips</p>");
+    addDoc(26, "page whose <nav> is never closed",
+        "<html><body><nav><ul><li>Home</li></ul><h1>Sourdough starter guide</h1>"
+        "<p>Feed it daily with flour and water.</p></body></html>");
+    addDoc(27, "abbreviations",
+        "<p>AT&amp;T and R&amp;D budgets.</p>");
+}
+
+// ----------------------------------------------------------------------------
+// Test framework
+// ----------------------------------------------------------------------------
 struct test_case
 {
     std::string name;
+    bool design;                  // true = "bad for search but as coded"
     std::function<bool()> run;
 };
 
-////////////////////////////MAIN////////////////////////////////////
-
-
-int main()
+std::vector<test_case>& tests()
 {
-#ifdef _WIN32
-    SetConsoleOutputCP(CP_UTF8);   // so accents and Arabic print correctly on Windows
-#endif
-
-    std::vector<test_case> tests;
-
-    int passed = 0;
-    int failed = 0;
-
-    // A page like the ones the crawler brings: doctype, head, style, script,
-    // comment, nav, headings, entities, links, list, footer, source indentation.
-    const std::string REAL_PAGE = R"HTML(<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="utf-8">
-    <title>Learn C++ in 2026 | Example Academy</title>
-    <style>body { color: red; } .hero { margin: 0 }</style>
-    <script>var tracker = "analytics"; function init() { alert("popup"); }</script>
-    <!-- hidden comment words -->
-</head>
-<body>
-    <nav><a href="/">Home</a> | <a href="/courses">Courses</a></nav>
-    <h1>Welcome to Example Academy</h1>
-    <h2>Why students don&rsquo;t quit</h2>
-    <p>Our teachers have 10+ years of experience.&nbsp;Join 5,000 learners &amp; start today!</p>
-    <p>Prices from $20/month. Contact us: support@example.com or visit https://example.com/pricing</p>
-    <ul>
-        <li>Python3 basics</li>
-        <li>State-of-the-art tools</li>
-    </ul>
-    <footer>&copy; 2026 Example Academy. All rights reserved.</footer>
-</body>
-</html>
-)HTML";
-
-    // ========================================================
-    // A REAL PAGE
-    // ========================================================
-
-    // Tests that the words of the visible text arrive as tokens, with the
-    // entities decoded, and that nothing from script / style / comments leaks in.
-    tests.push_back({
-        "Real page: visible words in, script/style/comment words out",
-        [&]()
-        {
-            const pipeline_result r = runPipeline(REAL_PAGE);
-
-            const char* must_have[] = {
-                "learn", "example", "academy", "welcome", "students", "dont",
-                "quit", "teachers", "years", "experience", "join", "learners",
-                "start", "today", "python", "state", "art", "tools", "reserved"
-            };
-
-            const char* must_not_have[] = {
-                "tracker", "analytics", "alert", "popup", "init",
-                "color", "margin", "hero", "hidden", "comment", "don"
-            };
-
-            for (const char* w : must_have)
-                if (!hasWord(r.tokens, w))
-                {
-                    std::cout << "    missing word: " << w << '\n';
-                    return false;
-                }
-
-            for (const char* w : must_not_have)
-                if (hasWord(r.tokens, w))
-                {
-                    std::cout << "    word should not be there: " << w << '\n';
-                    return false;
-                }
-
-            return true;
-        }
-    });
-
-    // Tests that the tokens can be used on the returned text: positions go up,
-    // and every offset points at the first character of its word.
-    tests.push_back({
-        "Real page: positions increase and offsets point at the words",
-        [&]()
-        {
-            const pipeline_result r = runPipeline(REAL_PAGE);
-
-            return
-                r.tokens.size() > 30 &&
-                verifyPositionsIncrease(r.tokens) &&
-                verifyOffsetsPointToWords(r.body, r.tokens);
-        }
-    });
-
-    // Tests that the text coming back from tokenize() (the text the snippets
-    // will use) has no source indentation or blank lines left.
-    tests.push_back({
-        "Real page: the body text comes back clean",
-        [&]()
-        {
-            const pipeline_result r = runPipeline(REAL_PAGE);
-
-            return verifyCleanText(r.body);
-        }
-    });
-
-    // Tests that the other three strings can go through tokenize() too.
-    tests.push_back({
-        "Real page: title, h1 and h2 can be tokenized as well",
-        [&]()
-        {
-            pipeline_result r;
-            extract_html_sections(REAL_PAGE, r.body, r.title, r.h1, r.h2);
-
-            const std::vector<token> title = tokenize(r.title);
-            const std::vector<token> h1    = tokenize(r.h1);
-            const std::vector<token> h2    = tokenize(r.h2);
-
-            return
-                wordsOf(title) == "learn c in example academy" &&
-                wordsOf(h1)    == "welcome to example academy" &&
-                wordsOf(h2)    == "why students dont quit" &&
-                verifyOffsetsPointToWords(r.title, title);
-        }
-    });
-
-    // Tests the numbers rule across the real page: 2026, 10, 5,000 and 20 are
-    // pure numbers (no token), Python3 loses its 3, support@example.com splits.
-    tests.push_back({
-        "Real page: numbers, prices and emails",
-        [&]()
-        {
-            const pipeline_result r = runPipeline(REAL_PAGE);
-
-            return
-                !hasWord(r.tokens, "2026") &&
-                !hasWord(r.tokens, "10") &&
-                !hasWord(r.tokens, "5") &&
-                !hasWord(r.tokens, "python3") &&
-                hasWord(r.tokens, "python") &&
-                hasWord(r.tokens, "month") &&
-                hasWord(r.tokens, "support") &&
-                hasWord(r.tokens, "https");
-        }
-    });
-
-    // CURRENT BEHAVIOR, decide if you want it: body_text also contains the
-    // title / h1 / h2 text, in page order, so those words are in the body tokens.
-    tests.push_back({
-        "Title, h1 and h2 words are inside the body tokens (current behavior)",
-        [&]()
-        {
-            const pipeline_result r = runPipeline(
-                "<html><head><title>My Title</title></head>"
-                "<body><h1>Main</h1><h2>Sub</h2><p>Hello</p></body></html>");
-
-            return verifyWords(r, "my title main sub hello");
-        }
-    });
-
-    // ========================================================
-    // ENTITIES AND INVISIBLE CHARACTERS
-    // ========================================================
-
-    // Tests that three ways to write an apostrophe all end as "dont":
-    // &rsquo; (curly), &#8217; (curly, numeric) and &#x27; (plain).
-    tests.push_back({
-        "Entities: three apostrophes give the same word",
-        [&]()
-        {
-            const pipeline_result r = runPipeline(
-                "<p>don&rsquo;t don&#8217;t don&#x27;t don&apos;t</p>");
-
-            return verifyWords(r, "dont dont dont dont");
-        }
-    });
-
-    // Tests that &amp; and &nbsp; are decoded and separate words correctly.
-    tests.push_back({
-        "Entities: &amp; and &nbsp;",
-        [&]()
-        {
-            const pipeline_result r = runPipeline(
-                "<p>Tom &amp; Jerry&nbsp;&nbsp;and&nbsp;Co</p>");
-
-            return verifyWords(r, "tom jerry and co");
-        }
-    });
-
-    // KNOWN: a soft hyphen (&shy;) is invisible, browsers show "international".
-    // Websites put it inside long words. FAILS TODAY: the tokenizer sees a
-    // symbol and splits the word into "inter" and "national".
-    tests.push_back({
-        "Soft hyphen inside a word (&shy;)",
-        [&]()
-        {
-            const pipeline_result r = runPipeline("<p>inter&shy;national</p>");
-
-            return verifyWords(r, "international");
-        }
-    });
-
-    // KNOWN: a zero-width space (&#8203;) is invisible too and is used to allow
-    // line breaks. FAILS TODAY for the same reason.
-    tests.push_back({
-        "Zero-width space inside a word (&#8203;)",
-        [&]()
-        {
-            const pipeline_result r = runPipeline("<p>hel&#8203;lo</p>");
-
-            return verifyWords(r, "hello");
-        }
-    });
-
-    // ========================================================
-    // INLINE TAGS (parser limitation 1)
-    // ========================================================
-
-    // Tests that a word cut by an inline tag stays one word.
-    // FAILS TODAY: the parser adds a space after every text node.
-    tests.push_back({
-        "[LIMITATION 1] un<b>believ</b>able",
-        [&]()
-        {
-            const pipeline_result r = runPipeline("<p>un<b>believ</b>able</p>");
-
-            return verifyWords(r, "unbelievable");
-        }
-    });
-
-    // Tests that formatting tags cut a word in the middle without splitting it:
-    // a drop cap made with <b>, H<sub>2</sub>O, and <wbr> (an invisible line break).
-    tests.push_back({
-        "Formatting tags inside a word: drop cap, subscript, wbr",
-        [&]()
-        {
-            const pipeline_result r = runPipeline(
-                "<p><b>T</b>his is a story. H<sub>2</sub>O and very<wbr>long<wbr>word</p>");
-
-            return verifyWords(r, "this is a story h2o and verylongword");
-        }
-    });
-
-    // Tests that a trailing number in a superscript still follows the numbers
-    // rule: Python<sup>3</sup> is read as python3 and loses its 3.
-    tests.push_back({
-        "Superscript number after a word: Python<sup>3</sup>",
-        [&]()
-        {
-            const pipeline_result r = runPipeline("<p>Python<sup>3</sup> rocks</p>");
-
-            return verifyWords(r, "python rocks");
-        }
-    });
-
-    // DECISION (by design): <span> and <a> are NOT glue tags. Menus are often
-    // written <span>Home</span><span>About</span>, and gluing them would make
-    // the junk word "homeabout". The price: a word cut by a <span> stays cut
-    // (<span>T</span>his gives "t his").
-    tests.push_back({
-        "Neighbour spans and links stay separate words",
-        [&]()
-        {
-            const pipeline_result r = runPipeline(
-                "<div><span>Home</span><span>About</span><a href=\"/x\">Contact</a><a href=\"/y\">Help</a></div>");
-
-            return verifyWords(r, "home about contact help");
-        }
-    });
-
-    // Tests that block tags written WITHOUT any whitespace between them
-    // (very common in minified html) keep their words apart.
-    tests.push_back({
-        "Minified html: list items, cells and paragraphs without whitespace",
-        [&]()
-        {
-            const pipeline_result r = runPipeline(
-                "<ul><li>one</li><li>two</li></ul><p>three</p><p>four</p>"
-                "<table><tr><td>five</td><td>six</td></tr></table>");
-
-            return verifyWords(r, "one two three four five six");
-        }
-    });
-
-    // Tests that after the two stages the body text keeps the page structure:
-    // one line per block, no blank lines. The snippets can use this text.
-    // (tokenize() does the cleaning, so the parser may leave extra whitespace.)
-    tests.push_back({
-        "Body text has one line per block (after tokenize cleaned it)",
-        [&]()
-        {
-            const pipeline_result r = runPipeline(
-                "<html><head><title>My Title</title></head>"
-                "<body><h1>Main</h1><p>Hello <b>big</b> world</p><p>Bye</p></body></html>");
-
-            if (r.body != "My Title\nMain\nHello big world\nBye")
-            {
-                std::cout << "    body [" << r.body << "]\n";
-                return false;
-            }
-
-            return true;
-        }
-    });
-
-    // Tests that two h1 headings stay apart in the h1 string and that a
-    // formatting tag inside a heading does not add a space.
-    tests.push_back({
-        "Headings: two h1 and a formatting tag inside one",
-        [&]()
-        {
-            pipeline_result r;
-            extract_html_sections(
-                "<body><h1>One</h1><h1>Hello <b>big</b>er world</h1><h2>A</h2><h2>B</h2></body>",
-                r.body, r.title, r.h1, r.h2);
-
-            return
-                r.h1 == "One Hello biger world " &&
-                r.h2 == "A B ";
-        }
-    });
-
-    // Tests that normal inline tags around whole words work.
-    tests.push_back({
-        "Links and bold around whole words",
-        [&]()
-        {
-            const pipeline_result r = runPipeline(
-                "<p>See <a href=\"/docs\">the docs</a>, then <b>start</b>!</p>");
-
-            return verifyWords(r, "see the docs then start");
-        }
-    });
-
-    // Tests that a pure number inside its own tag still takes a position,
-    // so "windows" and "update" keep their real distance.
-    tests.push_back({
-        "Pure number inside a tag takes a position",
-        [&]()
-        {
-            const pipeline_result r = runPipeline(
-                "<p>windows <b>11</b> update</p>");
-
-            return
-                r.tokens.size() == 2 &&
-                r.tokens[0].word == "windows" && r.tokens[0].pos == 0 &&
-                r.tokens[1].word == "update"  && r.tokens[1].pos == 2;
-        }
-    });
-
-    // Tests that <br> and table cells keep words apart.
-    tests.push_back({
-        "br and table cells separate words",
-        [&]()
-        {
-            const pipeline_result r = runPipeline(
-                "<p>one<br>two</p><table><tr><td>three</td><td>four</td></tr></table>");
-
-            return verifyWords(r, "one two three four");
-        }
-    });
-
-    // ========================================================
-    // PAGE STRUCTURE (parser limitations 2, 3, 6)
-    // ========================================================
-
-    // Tests that menu and footer text is not indexed with the real content.
-    // FAILS TODAY: nav / footer / aside are not filtered.
-    tests.push_back({
-        "[LIMITATION 2] menu and footer text is not indexed",
-        [&]()
-        {
-            const pipeline_result r = runPipeline(
-                "<html><body><nav>Home About Contact</nav>"
-                "<p>Real content</p><footer>Copyright Privacy</footer></body></html>");
-
-            return verifyWords(r, "real content");
-        }
-    });
-
-    // Tests that very deep nesting does not lose the text.
-    // FAILS TODAY: libxml2 stops at about 256 levels.
-    tests.push_back({
-        "[LIMITATION 3] 300 nested divs",
-        [&]()
-        {
-            std::string html = "<html><body>";
-            for (int i = 0; i < 300; ++i) html += "<div>";
-            html += "deep text";
-            for (int i = 0; i < 300; ++i) html += "</div>";
-            html += "</body></html>";
-
-            const pipeline_result r = runPipeline(html);
-
-            return verifyWords(r, "deep text");
-        }
-    });
-
-    // Tests that a NUL byte inside a word does not cut or corrupt the text.
-    // FAILS TODAY: a NUL byte becomes a bad character.
-    tests.push_back({
-        "[LIMITATION 6] NUL byte inside a word",
-        [&]()
-        {
-            const pipeline_result r = runPipeline(std::string("<p>A\0B</p>", 10));
-
-            return verifyWords(r, "ab");
-        }
-    });
-
-    // ========================================================
-    // BROKEN AND ODD INPUT
-    // ========================================================
-
-    // Tests that unclosed tags do not lose words.
-    tests.push_back({
-        "Malformed html: unclosed tags",
-        [&]()
-        {
-            const pipeline_result r = runPipeline("<p>One<p>Two <b>bold <i>italic");
-
-            return verifyWords(r, "one two bold italic");
-        }
-    });
-
-    // Tests that a lone < and > in the text (not a tag) do not eat the words.
-    tests.push_back({
-        "Malformed html: < and > used as symbols",
-        [&]()
-        {
-            const pipeline_result r = runPipeline(
-                "<p>five < ten and ten > five so we stop</p>");
-
-            return verifyWords(r, "five ten and ten five so we stop");
-        }
-    });
-
-    // Tests that plain text without any tag still gives tokens.
-    tests.push_back({
-        "Plain text without html tags",
-        [&]()
-        {
-            const pipeline_result r = runPipeline("just some plain text");
-
-            return verifyWords(r, "just some plain text");
-        }
-    });
-
-    // Tests that an empty page gives no tokens and does not crash.
-    tests.push_back({
-        "Empty html",
-        [&]()
-        {
-            const pipeline_result r = runPipeline("");
-
-            return r.tokens.empty() && r.body.empty();
-        }
-    });
-
-    // Tests that a page with only script and style gives no tokens.
-    tests.push_back({
-        "Only script and style",
-        [&]()
-        {
-            const pipeline_result r = runPipeline(
-                "<html><head><style>a{}</style><script>var x = 1;</script></head></html>");
-
-            return r.tokens.empty();
-        }
-    });
-
-    // Tests that upper-case tags (old pages) are understood, script included.
-    tests.push_back({
-        "Upper-case tags",
-        [&]()
-        {
-            const pipeline_result r = runPipeline(
-                "<HTML><BODY><SCRIPT>hidden()</SCRIPT><P>Hello</P></BODY></HTML>");
-
-            return verifyWords(r, "hello");
-        }
-    });
-
-    // Tests that a UTF-8 byte order mark at the start of the page is harmless.
-    tests.push_back({
-        "UTF-8 BOM at the start of the page",
-        [&]()
-        {
-            const pipeline_result r = runPipeline(
-                "\xEF\xBB\xBF<html><body>hello</body></html>");
-
-            return
-                verifyWords(r, "hello") &&
-                verifyOffsetsPointToWords(r.body, r.tokens);
-        }
-    });
-
-    // Tests that a huge word (base64 / long url) does not crash and reaches
-    // the next stage as ONE token: the stopword stage must drop it.
-    tests.push_back({
-        "Very long word is passed through (the stopword stage must drop it)",
-        [&]()
-        {
-            const std::string longWord(10'000, 'x');
-
-            const pipeline_result r = runPipeline("<p>before " + longWord + " after</p>");
-
-            return
-                r.tokens.size() == 3 &&
-                r.tokens[1].word.size() == 10'000 &&
-                r.tokens[2].word == "after";
-        }
-    });
-
-    // Tests that random bytes (a binary file served as html) do not crash the
-    // two stages, and the tokens still follow the rules.
-    tests.push_back({
-        "Random binary garbage",
-        [&]()
-        {
-            std::string html = "<html><body><p>";
-
-            unsigned int seed = 12345;
-            for (int i = 0; i < 100'000; ++i)
-            {
-                seed = seed * 1103515245u + 12345u;
-                html.push_back(static_cast<char>((seed >> 16) & 0xFF));
-            }
-            html += "</p></body></html>";
-
-            const pipeline_result r = runPipeline(html);
-
-            std::cout << "    garbage gave " << r.tokens.size() << " tokens\n";
-
-            return
-                verifyPositionsIncrease(r.tokens) &&
-                verifyOffsetsPointToWords(r.body, r.tokens);
-        }
-    });
-
-    // Tests that the offset of a word with an apostrophe after its leading
-    // digits points at the START of the raw word (the digit), not inside it.
-    // This case came out of the random garbage test (it contained 1'g6).
-    tests.push_back({
-        "Offset of a word like 1'g6 or 3'rd points at its first character",
-        [&]()
-        {
-            const pipeline_result r = runPipeline("<p>3'rd place 1'g6 end</p>");
-
-            return
-                verifyWords(r, "rd place g end") &&
-                r.tokens[0].offset == 0 &&
-                verifyPositionsIncrease(r.tokens) &&
-                verifyOffsetsPointToWords(r.body, r.tokens);
-        }
-    });
-
-    // Same random-bytes test, but WITHOUT the html parser: it checks only
-    // tokenize(). The result of the parser on garbage depends on the libxml2
-    // version, this one does not.
-    tests.push_back({
-        "Random bytes straight into tokenize()",
-        [&]()
-        {
-            std::string text;
-
-            unsigned int seed = 98765;
-            for (int i = 0; i < 200'000; ++i)
-            {
-                seed = seed * 1103515245u + 12345u;
-                text.push_back(static_cast<char>((seed >> 16) & 0xFF));
-            }
-
-            const std::vector<token> tokens = tokenize(text);
-
-            std::cout << "    garbage gave " << tokens.size() << " tokens\n";
-
-            return
-                !tokens.empty() &&
-                verifyPositionsIncrease(tokens) &&
-                verifyOffsetsPointToWords(text, tokens);
-        }
-    });
-
-    // ========================================================
-    // THINGS FOUND BY PROBING
-    // ========================================================
-
-    // Tests that accented letters inside ENGLISH words do not split the word.
-    // resume, naive and cafe are common in English pages (CVs, menus, news).
-    // FAILS TODAY: the tokenizer only knows a-z, so "r\xC3\xA9sum\xC3\xA9"
-    // becomes the two junk tokens "r" and "sum".
-    tests.push_back({
-        "[TOKENIZER] accented letters split an English word",
-        [&]()
-        {
-            const pipeline_result r = runPipeline(
-                "<p>my r\xC3\xA9sum\xC3\xA9 is na\xC3\xAFve and caf\xC3\xA9</p>");
-
-            return verifyWords(r, "my r\xC3\xA9sum\xC3\xA9 is na\xC3\xAFve and caf\xC3\xA9");
-        }
-    });
-
-    // Tests that text hidden from the visitor is not indexed (search engines
-    // treat it as spam). FAILS TODAY: the parser does not look at the
-    // hidden attribute or at style="display:none".
-    tests.push_back({
-        "[PARSER] hidden text is not indexed",
-        [&]()
-        {
-            const pipeline_result r = runPipeline(
-                "<div hidden>secret words</div>"
-                "<div style=\"display:none\">also hidden</div>"
-                "<p>visible</p>");
-
-            return verifyWords(r, "visible");
-        }
-    });
-
-    // CURRENT BEHAVIOR, it differs from the note at the top of HTML_Parser.cpp
-    // (limitation 9 says these are NOT extracted): the TEXT inside <noscript>,
-    // <template> and <iframe> IS extracted today. Only attributes (alt, title)
-    // are not. Decide if boilerplate like "Enable javascript" should be indexed.
-    tests.push_back({
-        "noscript, template and iframe text is extracted (current behavior)",
-        [&]()
-        {
-            const pipeline_result r = runPipeline(
-                "<noscript>Enable javascript</noscript>"
-                "<template>tmpl words</template>"
-                "<iframe>frame words</iframe>"
-                "<img src=\"a.png\" alt=\"A red bicycle\">"
-                "<p>main</p>");
-
-            return verifyWords(r, "enable javascript tmpl words frame words main");
-        }
-    });
-
-    // CURRENT BEHAVIOR: extract_html_sections() APPENDS to the strings it
-    // receives. If one set of strings is reused for the next page, the text
-    // of both pages ends up mixed. Always start every page with empty strings.
-    tests.push_back({
-        "extract_html_sections appends to the strings (must start empty)",
-        [&]()
-        {
-            std::string body, title, h1, h2;
-
-            extract_html_sections("<p>first page</p>", body, title, h1, h2);
-            extract_html_sections("<p>second page</p>", body, title, h1, h2);
-
-            const std::size_t first  = body.find("first page");
-            const std::size_t second = body.find("second page");
-
-            // both pages are in the same string, the first one before the second
-            return
-                first != std::string::npos &&
-                second != std::string::npos &&
-                first < second;
-        }
-    });
-
-    // ========================================================
-    // PERFORMANCE
-    // ========================================================
-
-    // Performance test: a page with 5,000 paragraphs (about 40,000 words).
-    // Measures the parser and the tokenizer separately.
-    tests.push_back({
-        "Big page: 5000 paragraphs",
-        [&]()
-        {
-            std::string html = "<html><head><title>Big page</title></head><body>\n";
-
-            for (int i = 0; i < 5000; ++i)
-                html += "    <p>Paragraph " + std::to_string(i) +
-                        " says <b>hello</b> to the quick brown fox.</p>\n";
-
-            html += "</body></html>";
-
-            pipeline_result r;
-
-            const auto t0 = std::chrono::steady_clock::now();
-            extract_html_sections(html, r.body, r.title, r.h1, r.h2);
-            const auto t1 = std::chrono::steady_clock::now();
-            r.tokens = tokenize(r.body);
-            const auto t2 = std::chrono::steady_clock::now();
-
-            const auto parseMs = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
-            const auto tokenMs = std::chrono::duration_cast<std::chrono::milliseconds>(t2 - t1).count();
-
-            std::cout << "    " << html.size() << " bytes of html -> "
-                      << r.tokens.size() << " tokens (parse " << parseMs
-                      << " ms, tokenize " << tokenMs << " ms)\n";
-
-            // per paragraph: paragraph, (number), says, hello, to, the, quick, brown, fox
-            // = 8 words + 1 pure number, plus 2 words from the title
-            return
-                r.tokens.size() == 5000u * 8 + 2 &&
-                verifyPositionsIncrease(r.tokens) &&
-                verifyOffsetsPointToWords(r.body, r.tokens);
-        }
-    });
-
-    // ========================================================
-    // RUN TESTS
-    // ========================================================
-
-    for (const auto& test : tests)
+    static std::vector<test_case> t;
+    return t;
+}
+
+void T(const std::string& name, std::function<bool()> f)    { tests().push_back({name, false, f}); }
+void D(const std::string& name, std::function<bool()> f)    { tests().push_back({name, true,  f}); }
+
+// One query = one test.
+void Q(const std::string& query, std::set<int> expected,
+       bool design = false, bool phrase = false, const std::string& why = "")
+{
+    auto fn = [=]()
     {
-        std::cout << "[ RUN      ] " << test.name << '\n';
+        const std::set<int> got = search(query, phrase);
+        if (got == expected) return true;
 
-        try
+        std::string q = query;
+        const std::vector<token> qt = tokenize(q);
+        std::cout << "    query tokens [" << wordsOf(qt) << "]\n"
+                  << "    GOT      " << setStr(got) << "\n"
+                  << "    EXPECTED " << setStr(expected) << "\n";
+        if (!why.empty()) std::cout << "    WHY      " << why << "\n";
+        return false;
+    };
+    const std::string name = std::string("[SEARCH] ") + (phrase ? "phrase \"" : "query \"") + query + "\"";
+    tests().push_back({name, design, fn});
+}
+
+// ----------------------------------------------------------------------------
+// Register everything
+// ----------------------------------------------------------------------------
+struct Register
+{
+    Register()
+    {
+        // ==================================================================
+        // PART A - SEARCH QUALITY
+        // ==================================================================
+
+        // ---- controls: these must work, or the rest means nothing ----
+        Q("tutorial",        {1, 2});
+        Q("compile program", {1});
+        Q("banana",          {});
+        Q("don't",           {16});
+        Q("dont",            {16});
+        Q("wifi",            {5});
+        Q("wi-fi",           {5});
+        Q("e-mail",          {4});
+        Q("windows update",  {9, 10});
+        Q("windows 11 update", {9}, false, true);   // phrase keeps the gap made by "11"
+        Q("windows update",  {}, false, true,
+          "no page has 'windows' directly before 'update'; it must not match 'windows 11 update'");
+
+        // ---- real bugs found ----
+        Q("أسيوط", {7}, false, false,
+          "the tokenizer only knows a-z / 0-9, so Arabic gives ZERO tokens");
+        Q("جامعة", {7}, false, false, "same reason");
+        Q("rich", {}, false, false,
+          "Zürich is split into the junk tokens 'z' + 'rich', so 'rich' finds a travel page");
+
+        // ---- DESIGN: works as coded, but a user would be unhappy ----
+        Q("c++", {1}, true, false,
+          "'C++' and 'C#' both become the token 'c' -> the C# page is returned too");
+        Q("c#", {2}, true, false, "same: 'c#' = 'c' = 'c++'");
+        Q("windows 11", {9}, true, false,
+          "'11' is dropped, so the query is just 'windows' and the Windows 10 page matches");
+        Q("ps5", {11}, true, false,
+          "trailing digits are stripped: ps4 == ps5 == ps");
+        Q("3d", {13}, true, false,
+          "leading digits are stripped: '3d' becomes 'd'");
+        Q("2026", {17}, true, false,
+          "a number-only query has NO tokens, so the search returns nothing");
+        Q("email", {4}, true, false,
+          "page says 'e-mail' (tokens e + mail), the user types 'email'");
+        Q("usa", {15}, true, false,
+          "'U.S.A.' is tokens u + s + a, the user types 'usa'");
+        Q("nodejs", {14}, true, false,
+          "page says 'Node.js' (tokens node + js), the user types 'nodejs'");
+        Q("john", {8}, true, false,
+          "\"John's\" becomes 'johns' (no stemming yet; a stemmer may fix this)");
+        Q("zurich", {6}, true, false,
+          "no accent folding: Zürich is never 'zurich'");
+        Q("red apples", {}, true, true,
+          "phrase matches ACROSS two paragraphs (positions are continuous)");
+
+        // ---- v2: boilerplate and hidden text must not be searchable ----
+        Q("tyre",           {19});
+        Q("flat bike tyre", {19}, false, true);
+        Q("copyright",      {}, false, false, "footer text is indexed (footer is not skipped)");
+        Q("privacy",        {}, false, false, "footer text is indexed");
+        Q("pricing",        {}, false, false, "nav text is indexed");
+        Q("newsletter",     {}, false, false, "aside text is indexed");
+        Q("garden",         {20});
+        Q("casino",         {}, false, false, "text inside the hidden attribute is indexed");
+        Q("money",          {}, false, false, "text inside style=display:none is indexed");
+        Q("dont panic",     {23}, false, false,
+          "windows-1252 byte 0x92 (apostrophe) is not valid UTF-8 and splits the word: 'don t'");
+        Q("sourdough",      {26}, false, false,
+          "an unclosed <nav> swallows the whole page once nav is skipped -> page is EMPTY in the index");
+        Q("sharpening",     {25});
+        Q("r&d",            {27});
+
+        // ---- v2 DESIGN ----
+        Q("1st place", {21}, true, false,
+          "1st and 21st and 101st all become the token 'st' (leading digits are cut), so the 21st page matches");
+        Q("subtitle", {24}, true, false,
+          "<b>/<small> are 'glue' tags: Example<small>subtitle</small> becomes ONE word 'examplesubtitle'");
+        Q("cookies", {}, true, false,
+          "cookie-banner text is indexed (only tags are checked, not class/id/role)");
+        Q("att", {27}, true, false,
+          "'AT&T' = tokens at + t, the user types 'att'");
+
+        // ==================================================================
+        // PART B - EDGE CASES
+        // ==================================================================
+
+        // ---- tokenizer: tricky strings, checked in one table ----
+        T("[TOKENIZER] tricky strings (apostrophes, digits, truncated utf-8)",
+          []()
+          {
+              struct Row { std::string in, words; };
+              const std::vector<Row> rows = {
+                  {"'tis the season",       "tis the season"},
+                  {"rock 'n' roll",         "rock n roll"},
+                  {"''''",                  ""},
+                  {"'",                     ""},
+                  {"students' books",       "students books"},
+                  {"word\xE2\x80\x99",      "word"},
+                  {"\xE2\x80\x99word",      "word"},
+                  {"x\xE2\x80\x99",         "x"},
+                  {"\xE2\x80",              ""},              // truncated apostrophe
+                  {"abc\xE2",               "abc"},
+                  {"abc123",                "abc"},
+                  {"123abc456",             "abc"},
+                  {"ca2t",                  "ca2t"},
+                  {"a'b'c",                 "abc"},
+                  {"--a--b--",              "a b"},
+                  {"\n\n a \t\r\n b \n",    "a b"},
+                  {"HELLO World",           "hello world"},
+                  {"snake_case_name",       "snake case name"},
+                  {"covid-19 e2e i18n",     "covid e2e i18n"},
+              };
+              bool ok = true;
+              for (const Row& r : rows)
+              {
+                  std::string s = r.in;
+                  const std::vector<token> t = tokenize(s);
+                  if (wordsOf(t) != r.words || !verifyPositionsIncrease(t) ||
+                      !verifyOffsetsPointToWords(s, t))
+                  {
+                      std::cout << "    input [" << r.in << "] OUTPUT [" << wordsOf(t)
+                                << "] EXPECTED [" << r.words << "]\n";
+                      ok = false;
+                  }
+              }
+              return ok;
+          });
+
+        // A dropped pure-number word must still move the position.
+        T("[TOKENIZER] positions count dropped numbers",
+          []()
+          {
+              std::string s = "1 2 3 a b";
+              const std::vector<token> t = tokenize(s);
+              return t.size() == 2 && t[0].pos == 3 && t[1].pos == 4;
+          });
+
+        // Other apostrophe-like characters people really type.
+        T("[TOKENIZER] ` and \xC2\xB4 used as an apostrophe",
+          []()
+          {
+              std::string s = "don`t can\xC2\xB4t won\xE2\x80\x98t";
+              const std::vector<token> t = tokenize(s);
+              return t.size() == 3 && t[0].word == "dont" &&
+                     t[1].word == "cant" && t[2].word == "wont" ? true
+                     : (std::cout << "    OUTPUT [" << wordsOf(t) << "] EXPECTED [dont cant wont]\n", false);
+          });
+
+        // Capital accented letters are not lower-cased, so "ÉCOLE" != "école".
+        T("[TOKENIZER] capital accented letter",
+          []()
+          {
+              const pipeline_result a = runPipeline("<p>\xC3\x89" "COLE</p>");   // ÉCOLE
+              const pipeline_result b = runPipeline("<p>\xC3\xA9" "cole</p>");   // école
+              const std::string want = "\xC3\xA9" "cole";
+              if (wordsOf(a.tokens) != want || wordsOf(b.tokens) != want)
+              {
+                  std::cout << "    ECOLE -> [" << wordsOf(a.tokens) << "]  ecole -> ["
+                            << wordsOf(b.tokens) << "]  EXPECTED both [" << want << "]\n";
+                  return false;
+              }
+              return true;
+          });
+
+        T("[TOKENIZER] Cyrillic and Greek give tokens",
+          []()
+          {
+              return verifyWords(runPipeline("<p>привет мир</p>"), "привет мир");
+          });
+
+        T("[TOKENIZER] Arabic + English mixed keeps the Arabic words",
+          []()
+          {
+              return verifyWords(runPipeline("<p>تعلم C++ بسهولة</p>"), "تعلم c بسهولة");
+          });
+
+        // ---- parser: bytes / structure ----
+        // A page in windows-1252 (not valid UTF-8) must not cut the rest of the page.
+        T("[PARSER] invalid UTF-8 byte does not truncate the page",
+          []()
+          {
+              const pipeline_result r = runPipeline(
+                  "<p>caf\xE9 au lait</p><p>more words here</p><p>and the end</p>");
+              std::cout << "    tokens: [" << wordsOf(r.tokens) << "]\n";
+              return hasWord(r.tokens, "more") && hasWord(r.tokens, "words") &&
+                     hasWord(r.tokens, "end");
+          });
+
+        T("[PARSER] huge / invalid numeric entities do not crash",
+          []()
+          {
+              const pipeline_result r = runPipeline(
+                  "<p>before &#99999999999; &#xFFFFFFFF; &#0; &#xD800; after</p>");
+              return hasWord(r.tokens, "before") && hasWord(r.tokens, "after");
+          });
+
+        T("[PARSER] unclosed <title> does not swallow the body",
+          []()
+          {
+              const pipeline_result r = runPipeline(
+                  "<html><head><title>My page<body><p>real body text</p></body></html>");
+              std::cout << "    tokens: [" << wordsOf(r.tokens) << "]  title: [" << r.title << "]\n";
+              return hasWord(r.tokens, "real") && hasWord(r.tokens, "body") && hasWord(r.tokens, "text");
+          });
+
+        T("[PARSER] conditional comment, CDATA, php tag are not indexed",
+          []()
+          {
+              const pipeline_result r = runPipeline(
+                  "<p>visible</p>"
+                  "<!--[if IE]><p>ie only</p><![endif]-->"
+                  "<![CDATA[ cdata words ]]>"
+                  "<?php echo 'php words'; ?>");
+              return verifyWords(r, "visible");
+          });
+
+        T("[PARSER] JSON-LD and text/template scripts are not indexed",
+          []()
+          {
+              const pipeline_result r = runPipeline(
+                  "<script type=\"application/ld+json\">{\"name\":\"Secret\"}</script>"
+                  "<script type=\"text/template\"><p>tmpl words</p></script>"
+                  "<p>visible</p>");
+              return verifyWords(r, "visible");
+          });
+
+        T("[PARSER] script / style in the middle of a sentence",
+          []()
+          {
+              return verifyWords(runPipeline(
+                  "<p>before <script>x()</script> middle <style>a{}</style> after</p>"),
+                  "before middle after");
+          });
+
+        T("[PARSER] <pre>/<code> with newlines and escaped <>",
+          []()
+          {
+              return verifyWords(runPipeline(
+                  "<pre>int main() {\n    return 0;\n}</pre><code>std::vector&lt;int&gt;</code>"),
+                  "int main return std vector int");
+          });
+
+        T("[PARSER] text after </html> and a second <body>",
+          []()
+          {
+              return verifyWords(runPipeline(
+                  "<html><body>first</body></html><p>after end</p><body>again</body>"),
+                  "first after end again");
+          });
+
+        T("[PIPELINE] url and e-mail splitting (current behavior, documented)",
+          []()
+          {
+              return verifyWords(runPipeline(
+                  "<p>https://example.com/a-b_c?x=1&amp;y=2 me@site.org</p>"),
+                  "https example com a b c x y me site org");
+          });
+
+        T("[PIPELINE] every token's offset is valid on a messy mixed page",
+          []()
+          {
+              const pipeline_result r = runPipeline(
+                  "<html><head><title>  Mixed   page </title></head><body>\n\n"
+                  "   <p>  Don&rsquo;t   panic!  </p>\n\t<p>3D &amp; 4K &mdash; r\xC3\xA9sum\xC3\xA9</p>\n"
+                  "<ul><li>one</li><li>two<b>2</b>three</li></ul></body></html>");
+              return verifyPositionsIncrease(r.tokens) &&
+                     verifyOffsetsPointToWords(r.body, r.tokens);
+          });
+
+        // ---- design findings about what the parser does NOT extract ----
+        D("[PARSER] <select> country list is indexed as page text",
+          []()
+          {
+              return verifyWords(runPipeline(
+                  "<label>Choose your country</label>"
+                  "<select><option>Afghanistan</option><option>Albania</option></select>"),
+                  "choose your country");
+          });
+
+        D("[PARSER] meta description and img alt are searchable",
+          []()
+          {
+              const pipeline_result r = runPipeline(
+                  "<html><head><meta name=\"description\" content=\"Cheap flights to Cairo\">"
+                  "<title>Travel</title></head><body><img src=\"a.png\" alt=\"red bicycle\"></body></html>");
+              return hasWord(r.tokens, "cairo") && hasWord(r.tokens, "bicycle");
+          });
+
+        D("[PIPELINE] &nbsp; does not stay in the cleaned body (snippets)",
+          []()
+          {
+              const pipeline_result r = runPipeline("<p>one&nbsp;&nbsp;&nbsp;two</p>");
+              if (r.body.find("\xC2\xA0") != std::string::npos)
+              {
+                  std::cout << "    body still contains U+00A0 (shown as 'one  two' in a snippet)\n";
+                  return false;
+              }
+              return true;
+          });
+
+
+        // ==================================================================
+        // PART B2 (v2) - nav / footer / aside / hidden, separators, svg, charset
+        // ==================================================================
+        T("[SKIP] nav, footer, aside are not indexed; their h2 stays out of the h2 string",
+          []()
+          {
+              pipeline_result r;
+              extract_html_sections(
+                  "<body><nav><h2>Menu</h2>Home About</nav><aside>Related links</aside>"
+                  "<h2>Real heading</h2><p>Real content</p><footer>Copyright</footer></body>",
+                  r.body, r.title, r.h1, r.h2);
+              r.tokens = tokenize(r.body);
+              std::string h2 = r.h2;
+              const std::string h2words = wordsOf(tokenize(h2));
+              if (h2words != "real heading")
+                  std::cout << "    h2 string words [" << h2words << "] EXPECTED [real heading]\n";
+              return verifyWords(r, "real heading real content") && h2words == "real heading";
+          });
+
+        T("[SKIP] upper-case NAV / FOOTER and nav nested inside other tags",
+          []()
+          {
+              return verifyWords(runPipeline(
+                  "<DIV><NAV>Menu</NAV></DIV><FOOTER>Foot</FOOTER><div><div><aside>x</aside></div></div><p>ok</p>"),
+                  "ok");
+          });
+
+        T("[SKIP] hidden attribute: hidden, hidden=\"\", hidden=\"until-found\", HIDDEN, nested",
+          []()
+          {
+              return verifyWords(runPipeline(
+                  "<p hidden>a</p><p hidden=\"\">b</p><p hidden=\"until-found\">c</p><p HIDDEN>d</p>"
+                  "<div hidden><p>e</p><div><p>f</p></div></div><p>ok</p>"),
+                  "ok");
+          });
+
+        T("[SKIP] style display:none / display : none / visibility:hidden, any case or spacing",
+          []()
+          {
+              return verifyWords(runPipeline(
+                  "<p style=\"DISPLAY : NONE\">a</p><p style='color:red;display:none'>b</p>"
+                  "<p style=\"visibility:hidden\">c</p><p style=\"display:block\">shown</p>"),
+                  "shown");
+          });
+
+        T("[SKIP] aria-hidden is NOT hidden (the text is visible to the eye)",
+          []()
+          {
+              return verifyWords(runPipeline("<p aria-hidden=\"true\">still visible</p>"),
+                                 "still visible");
+          });
+
+        // After nav/aside/footer are skipped, a page with a MISSING end tag loses everything.
+        T("[SKIP] unclosed <nav> must not delete the rest of the page",
+          []()
+          {
+              const pipeline_result r = runPipeline(
+                  "<html><body><nav><ul><li>Home</li></ul><h1>Real page title</h1>"
+                  "<p>Real content here</p></body></html>");
+              if (r.tokens.empty())
+                  std::cout << "    the page is EMPTY (idea: if the body is nearly empty, parse again without skipping)\n";
+              return hasWord(r.tokens, "real") && hasWord(r.tokens, "content");
+          });
+
+        T("[SKIP] unclosed <aside> must not delete the rest of the page",
+          []()
+          {
+              const pipeline_result r = runPipeline(
+                  "<body><p>Intro</p><aside>side<p>Main story after</p></body>");
+              return hasWord(r.tokens, "intro") && hasWord(r.tokens, "story");
+          });
+
+        D("[SKIP] <header>, role=navigation and cookie banners are still indexed",
+          []()
+          {
+              return verifyWords(runPipeline(
+                  "<div class=\"cookie-banner\">We use cookies</div>"
+                  "<div role=\"navigation\">menu items</div><header>Site Header</header><p>real</p>"),
+                  "real");
+          });
+
+        D("[SKIP] a byline <footer> and a pull-quote <aside> INSIDE an article are lost",
+          []()
+          {
+              return verifyWords(runPipeline(
+                  "<article><h1>Title</h1><p>Body text.</p>"
+                  "<aside>Pull quote important</aside><footer>By Ann</footer></article>"),
+                  "title body text pull quote important by ann");
+          });
+
+        // The new separator code keeps ONE variable for the whole sibling loop.
+        T("[PARSER] a text node after a block must not get the block's separator",
+          []()
+          {
+              return verifyWords(runPipeline("<p>One</p>un<b>believ</b>able"), "one unbelievable") &&
+                     verifyWords(runPipeline("<ul><li>x</li></ul>hel<i>lo</i> there"), "x hello there");
+          });
+
+        D("[PARSER] two glue tags side by side: <kbd>Ctrl</kbd><kbd>C</kbd>, <b>Hello</b><i>World</i>",
+          []()
+          {
+              const pipeline_result a = runPipeline("<p>Press <kbd>Ctrl</kbd><kbd>C</kbd> now</p>");
+              const pipeline_result b = runPipeline("<p><b>Hello</b><i>World</i></p>");
+              return verifyWords(a, "press ctrl c now") && verifyWords(b, "hello world");
+          });
+
+        T("[PARSER] svg <title> (icon names) must not be added to the page title",
+          []()
+          {
+              pipeline_result r;
+              extract_html_sections(
+                  "<html><head><title>Real page</title></head><body>"
+                  "<svg><title>Close icon</title></svg><p>body</p></body></html>",
+                  r.body, r.title, r.h1, r.h2);
+              std::string t = r.title;
+              const std::string words = wordsOf(tokenize(t));
+              std::cout << "    title words [" << words << "]\n";
+              return words == "real page";
+          });
+
+        // 0x92 is the apostrophe in windows-1252 (Word, old CMS). The parser forces UTF-8.
+        T("[PARSER] windows-1252 apostrophe byte: don\\x92t -> dont",
+          []()
+          {
+              return verifyWords(runPipeline("<p>don\x92t stop</p>"), "dont stop");
+          });
+
+        T("[PARSER] custom elements keep word breaks (<my-card>hello</my-card>world)",
+          []()
+          {
+              return verifyWords(runPipeline("<my-card>hello</my-card>world<x-y><b>bold</b></x-y>"),
+                                 "hello world bold");
+          });
+
+        T("[PARSER] html comment inside a word: hel<!-- x -->lo",
+          []()
+          {
+              return verifyWords(runPipeline("<p>hel<!-- x -->lo world</p>"), "hello world");
+          });
+
+        T("[TOKENIZER] invisible chars: soft hyphen / ZWSP inside, at the start, at the end",
+          []()
+          {
+              const pipeline_result r = runPipeline(
+                  "<p>inter\xC2\xAD" "national hel\xE2\x80\x8B" "lo \xC2\xAD" "abc a\xC2\xAD</p>");
+              return verifyWords(r, "international hello abc a") &&
+                     verifyPositionsIncrease(r.tokens) &&
+                     verifyOffsetsPointToWords(r.body, r.tokens);
+          });
+
+        D("[TOKENIZER] ordinals 1st 2nd 3rd 4th become the junk tokens st nd rd th",
+          []()
+          {
+              std::string s = "1st 2nd 3rd 4th 21st 100th";
+              const std::vector<token> t = tokenize(s);
+              if (!t.empty())
+                  std::cout << "    tokens [" << wordsOf(t) << "] (every ordinal in the web shares these)\n";
+              return t.empty();
+          });
+
+        // ==================================================================
+        // PART C - TIME
+        // ==================================================================
+
+        // Page with n paragraphs. Parser and tokenizer are timed separately.
+        T("[TIME] scaling: 4x bigger page must cost about 4x (not 16x)",
+          []()
+          {
+              auto makePage = [](int n)
+              {
+                  std::string h = "<html><head><title>Big page</title></head><body>\n";
+                  for (int i = 0; i < n; ++i)
+                      h += "  <p>Paragraph " + std::to_string(i) +
+                           " says <b>hello</b> to the quick brown fox and the lazy dog.</p>\n";
+                  return h + "</body></html>";
+              };
+
+              const int sizes[] = {2500, 10000, 40000};
+              double parseMs[3], tokMs[3];
+
+              std::cout << "    " << std::setw(8) << "paras" << std::setw(12) << "html KB"
+                        << std::setw(10) << "tokens" << std::setw(12) << "parse ms"
+                        << std::setw(12) << "token ms" << std::setw(12) << "MB/s\n";
+
+              for (int s = 0; s < 3; ++s)
+              {
+                  const std::string html = makePage(sizes[s]);
+                  std::string body, t, h1, h2;
+                  std::vector<token> toks;
+
+                  parseMs[s] = medianMs(5, [&]() {
+                      body.clear(); t.clear(); h1.clear(); h2.clear();
+                      extract_html_sections(html, body, t, h1, h2);
+                  });
+                  const std::string bodyCopy = body;
+                  tokMs[s] = medianMs(5, [&]() {
+                      std::string b = bodyCopy;
+                      toks = tokenize(b);
+                  });
+
+                  std::cout << "    " << std::setw(8) << sizes[s]
+                            << std::setw(12) << html.size() / 1024
+                            << std::setw(10) << toks.size()
+                            << std::setw(12) << std::fixed << std::setprecision(2) << parseMs[s]
+                            << std::setw(12) << tokMs[s]
+                            << std::setw(12) << (html.size() / 1048576.0) / ((parseMs[s] + tokMs[s]) / 1000.0)
+                            << "\n";
+              }
+
+              bool ok = true;
+              if (parseMs[1] > 1.0 && parseMs[2] / parseMs[1] > 8.0)
+              { std::cout << "    parser is not linear (x" << parseMs[2] / parseMs[1] << " for 4x data)\n"; ok = false; }
+              if (tokMs[1] > 1.0 && tokMs[2] / tokMs[1] > 8.0)
+              { std::cout << "    tokenizer is not linear (x" << tokMs[2] / tokMs[1] << " for 4x data)\n"; ok = false; }
+              return ok;
+          });
+
+        // erase(0,1) in a loop is O(n^2) when a word STARTS with many digits.
+        T("[TIME] worst case: a word with 200,000 digits in front (erase(0,1) loop)",
+          []()
+          {
+              auto make = [](std::size_t n) { std::string s(n, '1'); s += "a"; return s; };
+
+              const double small = medianMs(3, [&]() { std::string s = make(50000);  tokenize(s); });
+              const double big   = medianMs(3, [&]() { std::string s = make(200000); tokenize(s); });
+
+              std::cout << "    50,000 digits: " << std::fixed << std::setprecision(2) << small
+                        << " ms   200,000 digits: " << big << " ms   ratio x"
+                        << (small > 0 ? big / small : 0.0) << " (linear = 4, quadratic = 16)\n";
+
+              return !(small > 0.5 && big / small > 8.0) && big < 1000.0;
+          });
+
+        // Same idea, but with a non-digit prefix check: a long word of letters is fine.
+        T("[TIME] 1,000,000 tiny tokens",
+          []()
+          {
+              std::string s;
+              s.reserve(2'000'000);
+              for (int i = 0; i < 1'000'000; ++i) s += "w ";
+              std::vector<token> toks;
+              const double ms = medianMs(3, [&]() { std::string c = s; toks = tokenize(c); });
+              std::cout << "    " << toks.size() << " tokens in " << std::fixed << std::setprecision(1)
+                        << ms << " ms  (" << toks.size() / (ms / 1000.0) / 1e6 << " M tokens/s), token objects ~"
+                        << toks.size() * sizeof(token) / (1024 * 1024) << " MB (+ strings)\n";
+              return toks.size() == 1'000'000 && ms < 2000.0;
+          });
+
+        // libxml2 has a limit for ONE text node (about 10 MB) unless HUGE is used.
+        T("[PARSER] one 11 MB text node (a big log inside <pre>) is not lost",
+          []()
+          {
+              std::string html = "<html><body><pre>";
+              const std::size_t words = 2'200'000;                // "word " = 5 bytes -> 11 MB
+              html.reserve(words * 5 + 64);
+              for (std::size_t i = 0; i < words; ++i) html += "word ";
+              html += "</pre></body></html>";
+
+              pipeline_result r;
+              const auto a = clk::now();
+              extract_html_sections(html, r.body, r.title, r.h1, r.h2);
+              const auto b = clk::now();
+              r.tokens = tokenize(r.body);
+              const auto c = clk::now();
+
+              std::cout << "    " << html.size() / 1048576 << " MB html -> " << r.tokens.size()
+                        << " tokens of " << words << " (parse "
+                        << std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count()
+                        << " ms, tokenize "
+                        << std::chrono::duration_cast<std::chrono::milliseconds>(c - b).count() << " ms)\n";
+              if (r.tokens.size() != words)
+                  std::cout << "    LOST " << (words - r.tokens.size()) * 5 << " bytes of text silently"
+                            << " (libxml2 stops one text node at 10,000,000 bytes; fix: HTML_PARSE_HUGE)\n";
+              return r.tokens.size() == words;
+          });
+
+        T("[TIME] 100,000 nested tags: no crash, no hang",
+          []()
+          {
+              std::string html = "<html><body>";
+              for (int i = 0; i < 100000; ++i) html += "<div>";
+              html += "deep";
+              pipeline_result r;
+              const double ms = medianMs(1, [&]() { r = runPipeline(html); });
+              std::cout << "    " << std::fixed << std::setprecision(1) << ms << " ms, tokens: ["
+                        << wordsOf(r.tokens) << "]\n";
+              return ms < 2000.0;
+          });
+
+        T("[TIME] 500,000 entities in one paragraph",
+          []()
+          {
+              std::string html = "<p>";
+              for (int i = 0; i < 500000; ++i) html += "&amp;a";
+              html += "</p>";
+              pipeline_result r;
+              const double ms = medianMs(1, [&]() { r = runPipeline(html); });
+              std::cout << "    " << html.size() / 1024 << " KB -> " << r.tokens.size() << " tokens in "
+                        << std::fixed << std::setprecision(1) << ms << " ms\n";
+              return r.tokens.size() == 500000 && ms < 3000.0;
+          });
+
+        // libxml2 2.9.x checks duplicate attributes with a double loop: O(n^2).
+        // A hostile (or generated) page with one tag full of attributes freezes the crawler.
+        T("[TIME] one tag with 10,000 / 20,000 attributes (libxml2 is quadratic here)",
+          []()
+          {
+              auto make = [](int n)
+              {
+                  std::string h = "<html><body><div";
+                  for (int i = 0; i < n; ++i) h += " data-a" + std::to_string(i) + "=\"v\"";
+                  return h + ">text</div></body></html>";
+              };
+              const std::string a = make(10000), b = make(20000);
+              const double ta = medianMs(1, [&]() { runPipeline(a); });
+              const double tb = medianMs(1, [&]() { runPipeline(b); });
+              std::cout << "    10,000 attrs: " << std::fixed << std::setprecision(0) << ta
+                        << " ms   20,000 attrs: " << tb << " ms   ratio x" << std::setprecision(1)
+                        << (ta > 0 ? tb / ta : 0.0) << " (linear = 2, quadratic = 4)\n";
+              return tb < 1000.0;
+          });
+
+        T("[TIME] 270 KB minified page on a single line (20,000 siblings)",
+          []()
+          {
+              std::string html = "<html><body><div>text";
+              for (int i = 0; i < 20000; ++i) html += "<span>x</span>";
+              html += "</div></body></html>";
+              pipeline_result r;
+              const double ms = medianMs(3, [&]() { r = runPipeline(html); });
+              std::cout << "    " << html.size() / 1024 << " KB, " << r.tokens.size() << " tokens, "
+                        << std::fixed << std::setprecision(1) << ms << " ms\n";
+              return hasWord(r.tokens, "text") && r.tokens.size() == 20001 && ms < 1000.0;
+          });
+
+        // Many small pages: this is what the crawler really does.
+        T("[TIME] 20,000 tiny pages (fixed cost per page)",
+          []()
+          {
+              const std::string html =
+                  "<html><head><title>Hi</title></head><body><p>Hello world</p></body></html>";
+              const auto a = clk::now();
+              std::size_t tokens = 0;
+              for (int i = 0; i < 20000; ++i) tokens += runPipeline(html).tokens.size();
+              const double ms = std::chrono::duration<double, std::milli>(clk::now() - a).count();
+              std::cout << "    " << std::fixed << std::setprecision(1) << ms << " ms total = "
+                        << ms * 1000.0 / 20000 << " us per page = "
+                        << 20000 / (ms / 1000.0) << " pages/s\n";
+              return tokens == 20000u * 3 && ms < 5000.0;
+          });
+
+        T("[TIME] 500 realistic pages of ~40 KB (crawler throughput)",
+          []()
+          {
+              std::string html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>News</title>"
+                                 "<style>p{color:red}</style><script>var a=1;</script></head><body>"
+                                 "<nav><a href=\"/\">Home</a><a href=\"/x\">World</a></nav><h1>Headline</h1>";
+              for (int i = 0; i < 200; ++i)
+                  html += "\n    <div class=\"story\"><h2>Story " + std::to_string(i) +
+                          "</h2><p>The minister said it&rsquo;s <a href=\"/a\">not</a> a "
+                          "<b>problem</b> &amp; the markets rose 3% on Tuesday after the "
+                          "announcement was made in the capital.</p></div>";
+              html += "</body></html>";
+
+              const auto a = clk::now();
+              std::size_t tokens = 0;
+              for (int i = 0; i < 500; ++i) tokens += runPipeline(html).tokens.size();
+              const double ms = std::chrono::duration<double, std::milli>(clk::now() - a).count();
+
+              std::cout << "    page = " << html.size() / 1024 << " KB, " << tokens / 500
+                        << " tokens;  500 pages in " << std::fixed << std::setprecision(0) << ms
+                        << " ms = " << 500 / (ms / 1000.0) << " pages/s = "
+                        << (html.size() * 500 / 1048576.0) / (ms / 1000.0) << " MB/s\n";
+              return ms < 10000.0;
+          });
+    }
+} registerAll;
+
+} // namespace
+// ----------------------------------------------------------------------------
+//stemmer test
+#include "stemmer.hpp"
+
+#include <iostream>
+#include <vector>
+#include <utility>
+
+bool testStemmer()
+{
+    Stemmer stemmer;
+
+    const std::vector<std::pair<std::string, std::string>> testCases = {
+        // Plurals
+        {"caresses", "caress"},
+        {"ponies", "poni"},
+        {"cats", "cat"},
+
+        // Verb endings
+        {"agreed", "agre"},
+        {"hopping", "hop"},
+        {"running", "run"},
+        {"played", "play"},
+        {"connecting", "connect"},
+
+        // Derivational endings
+        {"relational", "relat"},
+        {"conditional", "condit"},
+        {"digitizer", "digit"},
+
+        // Short words
+        {"sky", "sky"},
+        {"news", "news"},
+        {"gas", "gas"},
+
+        // Special words
+        {"skies", "sky"},
+        {"dying", "die"},
+
+        // Words that should remain unchanged
+        {"feed", "feed"},
+        {"sing", "sing"},
+        {"children", "children"},
+
+        // Empty input
+        {"", ""}
+    };
+
+    bool allPassed = true;
+
+    for (const auto& test : testCases)
+    {
+        std::string actual = test.first;
+        const std::string expected = test.second;
+
+        stemmer.stem(actual);
+
+        if (actual == expected)
         {
-            if (test.run())
-            {
-                std::cout << "[       OK ] " << test.name << '\n';
-                ++passed;
-            }
-            else
-            {
-                std::cout << "[  FAILED  ] " << test.name << '\n';
-                ++failed;
-            }
+            std::cout << "[  OK  ] " << test.first
+                      << " -> " << actual << '\n';
         }
-        catch (const std::exception& e)
+        else
         {
-            std::cout << "[  ERROR   ] " << test.name
-                      << ": " << e.what() << '\n';
-            ++failed;
+            std::cout << "[FAILED] " << test.first
+                      << " -> " << actual
+                      << " (expected: " << expected << ")\n";
+
+            allPassed = false;
         }
     }
 
-    // ========================================================
-    // SUMMARY
-    // ========================================================
+    return allPassed;
+}
+// ----------------------------------------------------------------------------
+int main()
+{
+    /*
+    
 
-    std::cout << "\n========== TEST SUMMARY ==========\n";
-    std::cout << "Passed: " << passed << '\n';
-    std::cout << "Failed: " << failed << '\n';
-    std::cout << "Total:  " << passed + failed << '\n';
+#ifdef _WIN32
+    SetConsoleOutputCP(CP_UTF8);
+#endif
 
-    return failed == 0 ? 0 : 1;
+    buildCorpus();
+
+    std::cout << "Indexed " << corpus().size() << " pages:\n";
+    for (const doc_entry& d : corpus())
+        std::cout << "  d" << std::setw(2) << d.id << "  " << std::left << std::setw(46) << d.note
+                  << std::right << " tokens: [" << wordsOf(d.tokens) << "]\n";
+    std::cout << "\n";
+
+    int ok = 0, bug = 0, design = 0, searchOk = 0, searchAll = 0;
+
+    for (const test_case& t : tests())
+    {
+        const bool isSearch = t.name.rfind("[SEARCH]", 0) == 0;
+        std::cout << "[ RUN      ] " << t.name << '\n';
+        bool pass = false;
+        try { pass = t.run(); }
+        catch (const std::exception& e)
+        {
+            std::cout << "    EXCEPTION: " << e.what() << '\n';
+        }
+
+        if (isSearch) { ++searchAll; if (pass) ++searchOk; }
+
+        if (pass)          { std::cout << "[       OK ] " << t.name << '\n'; ++ok; }
+        else if (t.design) { std::cout << "[  DESIGN  ] " << t.name << '\n'; ++design; }
+        else               { std::cout << "[  FAILED  ] " << t.name << '\n'; ++bug; }
+    }
+
+    std::cout << "\n========== SUMMARY ==========\n"
+              << "OK:      " << ok     << "\n"
+              << "FAILED:  " << bug    << "   (real bugs)\n"
+              << "DESIGN:  " << design << "   (works as coded, bad for search)\n"
+              << "Total:   " << ok + bug + design << "\n"
+              << "Search queries answered the way a user expects: " << searchOk << " / " << searchAll << "\n";
+
+    return bug == 0 ? 0 : 1;
+*/
+    try
+    {
+        const bool passed = testStemmer();
+
+        std::cout << "\n";
+
+        if (passed)
+        {
+            std::cout << "All stemming tests passed!\n";
+            return 1;
+        }
+
+        std::cout << "Some stemming tests failed!\n";
+        return 0;
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "Exception: " << e.what() << '\n';
+        return 0;
+    }
+
+
 }
