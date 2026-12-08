@@ -39,6 +39,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <cmath>
 
 // ============================================================
 // ASSERTION HELPERS
@@ -904,9 +905,19 @@ bool testFieldCounts()
 bool testWeightAndNorm()
 {
     save_call call;
-    REQUIRE(indexOne(wrap("<p>alpha alpha bravo</p>"), call));
-    REQUIRE(findPosting(call, "alpha", 1)->weight > 0);
-    REQUIRE(call.pages[0].l2_norm > 0);
+    REQUIRE(indexOne(wrap("<p>alpha alpha bravo</p>"), call));   // 1) index first
+
+    // 2) then check
+    const double alpha = 1.0 + std::log(2.0);                    // alpha appears twice
+
+    const posting* a = findPosting(call, "alpha", 1);
+    const posting* b = findPosting(call, "bravo", 1);
+    REQUIRE(a != nullptr);
+    REQUIRE(b != nullptr);
+
+    REQUIRE(std::abs(a->weight - alpha) < 1e-6);
+    REQUIRE(std::abs(b->weight - 1.0) < 1e-6);                   // 1 + log(1)
+    REQUIRE(std::abs(call.pages[0].l2_norm - std::sqrt(alpha * alpha + 1.0)) < 1e-6);
     return true;
 }
 
