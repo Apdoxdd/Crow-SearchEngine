@@ -38,7 +38,6 @@ class indexer
     posting_map index_page( indexed_page& page);// takes the page wich have the html and the id
 
     void inverted_index_map_filler(posting_map& doc_map , inverted_index_map& inverted_index_map);
-    double comupteweight(int total_doc_count , int count_of_term );
 };
 
 #endif
