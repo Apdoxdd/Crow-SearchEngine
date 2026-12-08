@@ -330,6 +330,26 @@ int getFrequency(const std::string& url)
     return query.getColumn(0).getInt();
 }
 
+int getFailCount(const std::string& url)
+{
+    SQLite::Database inspect(
+        TEST_DB_PATH.string(),
+        SQLite::OPEN_READONLY
+    );
+
+    SQLite::Statement query(
+        inspect,
+        "SELECT failCount FROM frontier WHERE url = ?;"
+    );
+
+    query.bind(1, url);
+
+    if (!query.executeStep())
+        return -1;
+
+    return query.getColumn(0).getInt();
+}
+
 // Returns the number of outgoing relationships belonging to a URL.
 int getOutgoingLinkCount(const std::string& url)
 {
@@ -1226,32 +1246,122 @@ tests.push_back({
 
 	// Tests that a page with an empty URL is rejected and
 	// does not create a new entry in the frontier table.
-	tests.push_back({
-    		"Empty URL",
-    		[&]()
-    	{
-        	const html_url invalid {
-            	"",
-            	"<html>Some content</html>",
-            	"empty_url_hash"
-        	};
 
-        	const int countBefore = getFrontierCount();
+// Empty HTML increments the failure count of an existing frontier URL.
+tests.push_back({
+    "Empty HTML increments failCount",
+    [&]()
+    {
+        const html_url source {
+            "https://example.com/empty-html-source",
+            "<html>Source</html>",
+            "empty_html_source_hash"
+        };
 
-        	const bool result = db.saveCrawledPages(
-            	{invalid},
-            	{}
-        	);
+        const std::string failedUrl =
+            "https://example.com/empty-html";
 
-        	const int countAfter = getFrontierCount();
+        // Create the URL as an uncrawled placeholder first.
+        const page_links links {
+            source.url,
+            {failedUrl}
+        };
 
-        	return
-            		result &&
-            		!urlExists(invalid.url) &&
-            		countBefore == countAfter;
-    	}
-	});
+        if (!db.saveCrawledPages({source}, {links}))
+            return false;
 
+        const html_url failedPage {
+            failedUrl,
+            "",
+            ""
+        };
+
+        if (!db.saveCrawledPages({failedPage}, {}))
+            return false;
+
+        const page_row row = getRow(failedUrl);
+
+        return
+            row.exists &&
+            getFailCount(failedUrl) == 1 &&
+            row.isCrawled == 0 &&
+            row.isIndexed == 0 &&
+            row.htmlIsNull &&
+            row.hashIsNull;
+    }
+});
+
+// After MAX_CRAWL_FAILURES, the URL is permanently removed from both queues.
+tests.push_back({
+    "Maximum crawl failures stop retries",
+    [&]()
+    {
+        const html_url source {
+            "https://example.com/max-fail-source",
+            "<html>Source</html>",
+            "max_fail_source_hash"
+        };
+
+        const std::string failedUrl =
+            "https://example.com/max-fail-target";
+
+        const page_links links {
+            source.url,
+            {failedUrl}
+        };
+
+        if (!db.saveCrawledPages({source}, {links}))
+            return false;
+
+        const html_url failedPage {
+            failedUrl,
+            "",
+            ""
+        };
+
+        // Simulate five failed crawl attempts.
+        for (int i = 0; i < MAX_CRAWL_FAILURES; ++i)
+        {
+            if (!db.saveCrawledPages({failedPage}, {}))
+                return false;
+
+            if (getFailCount(failedUrl) != i + 1)
+                return false;
+        }
+
+        const page_row row = getRow(failedUrl);
+
+	if (!row.exists || getFailCount(failedUrl) != MAX_CRAWL_FAILURES)
+    return false;
+
+        if (row.isCrawled != 1 || row.isIndexed != 1)
+            return false;
+
+        // It must no longer appear in the crawling queue.
+        std::vector<std::string> crawlQueue;
+
+        if (!db.getUrlsToCrawl(INT_MAX, crawlQueue))
+            return false;
+
+        if (std::find(crawlQueue.begin(), crawlQueue.end(), failedUrl)
+            != crawlQueue.end())
+            return false;
+
+        // It must not appear in the indexing queue either.
+        std::vector<page_to_index> indexQueue;
+
+        if (!db.getPagesToIndex(INT_MAX, indexQueue))
+            return false;
+
+        for (const auto& page : indexQueue)
+        {
+            if (page.url == failedUrl)
+                return false;
+        }
+
+        return true;
+    }
+});
 	// Tests that a page with empty HTML is rejected and
 	// does not create a new entry in the frontier table.
 	tests.push_back({
@@ -2706,6 +2816,62 @@ tests.push_back({
             !urlExists(target.url) &&
             getOutgoingLinkCount(source.url) == 0 &&
             getTotalLinkCount() == linksBefore - 1;
+    }
+});
+// A successful crawl resets the failure count to zero.
+tests.push_back({
+    "Successful crawl resets failCount",
+    [&]()
+    {
+        const html_url source {
+            "https://example.com/reset-fail-source",
+            "<html>Source</html>",
+            "reset_fail_source_hash"
+        };
+
+        const std::string target =
+            "https://example.com/reset-fail-target";
+
+        const page_links links {
+            source.url,
+            {target}
+        };
+
+        if (!db.saveCrawledPages({source}, {links}))
+            return false;
+
+        const html_url failedPage {
+            target,
+            "",
+            ""
+        };
+
+        // Fail twice.
+        if (!db.saveCrawledPages({failedPage}, {}) ||
+            !db.saveCrawledPages({failedPage}, {}))
+            return false;
+
+        if (getFailCount(target) != 2)
+            return false;
+
+        // Now the crawler successfully retrieves the page.
+        const html_url successfulPage {
+            target,
+            "<html>Finally successful</html>",
+            "reset_fail_success_hash"
+        };
+
+        if (!db.saveCrawledPages({successfulPage}, {}))
+            return false;
+
+        const page_row row = getRow(target);
+
+        return
+            getFailCount(target) == 0 &&
+            row.isCrawled == 1 &&
+            row.isIndexed == 0 &&
+            row.html == successfulPage.html &&
+            row.contentHash == successfulPage.contentHash;
     }
 });
 

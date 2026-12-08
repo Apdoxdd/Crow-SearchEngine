@@ -180,28 +180,49 @@ bool database::saveCrawledPages(
 		 * worked fine
 		 *
 		 */
-		SQLite::Statement savePage(
-           		 _db,
-            		"INSERT INTO frontier (url, html, contentHash, isCrawled) "
-            		"SELECT ?1, ?2, ?3, 1 "
-            		"WHERE NOT EXISTS ("
-            		"    SELECT 1 FROM frontier "
-            		"    WHERE contentHash = ?3 AND url != ?1"
-            		") "
-            		"ON CONFLICT(url) DO UPDATE SET "
-            		"html = excluded.html, "
-            		"contentHash = excluded.contentHash, "
-            		"isCrawled = 1, "
-            		"isIndexed = CASE WHEN contentHash IS excluded.contentHash "
-	            	"            THEN isIndexed ELSE 0 END "
-            		"RETURNING id;"
-        	);
 
+		SQLite::Statement savePage(
+    			_db,
+    			"INSERT INTO frontier (url, html, contentHash, isCrawled) "
+    			"SELECT ?1, ?2, ?3, 1 "
+    			"WHERE NOT EXISTS ("
+    			"    SELECT 1 FROM frontier "
+    			"    WHERE contentHash = ?3 AND url != ?1"
+    			") "
+    			"ON CONFLICT(url) DO UPDATE SET "
+    			"html = excluded.html, "
+    			"contentHash = excluded.contentHash, "
+    			"isCrawled = 1, "
+    			"isIndexed = CASE WHEN contentHash IS excluded.contentHash "
+    			"            THEN isIndexed ELSE 0 END, "
+    			"failCount = 0 "
+    			"RETURNING id;"
+		);
 		// mark a url that had its content the same as another as crawled so we dont keep on crawling it over and over 
-        	SQLite::Statement markCrawled(
-            		_db,
-            		"UPDATE frontier SET isCrawled = 1, isIndexed = 1 WHERE url = ?;"
-        	);
+		//
+		SQLite::Statement markCrawled(
+    			_db,
+    			"UPDATE frontier "
+    			"SET isCrawled = 1, isIndexed = 1, failCount = 0 "
+    			"WHERE url = ?;"
+		);
+
+        	// A page with an empty body failed to crawl.
+		// After MAX_CRAWL_FAILURES, stop retrying it.
+		SQLite::Statement markFailed(
+    			_db,
+    			"UPDATE frontier SET "
+    			"failCount = failCount + 1, "
+    			"isCrawled = CASE "
+    			"    WHEN isCrawled = 0 AND failCount + 1 >= ?1 THEN 1 "
+    			"    ELSE isCrawled "
+    			"END, "
+    			"isIndexed = CASE "
+    			"    WHEN isCrawled = 0 AND failCount + 1 >= ?2 THEN 1 "
+    			"    ELSE isIndexed "
+    			"END "
+    			"WHERE url = ?3;"
+		);
         	// the stored page text and postings describe the OLD content: remove them
 		// when this url comes back with a different hash. "IS NOT" also matches a
 		// NULL hash, and nothing happens if the url is new or unchanged.
@@ -297,24 +318,44 @@ bool database::saveCrawledPages(
 		};
 
 ////////////////////////////////// SAVE PAGES ////////////////////////////////////
-		std::unordered_set<std::string> skippedUrls;
-		for (const auto& page : html_urls)
-		{
-			// bad entry: skip it instead of failing the whole batch
-    			if (page.url.empty() ||
-    				page.html.empty() ||
-        			page.contentHash.empty() ||
-        			page.html.size() > static_cast<std::size_t>(INT_MAX))
-    			{
-        		std::cerr << "Skipping invalid page: "
-                  	<< (page.url.empty() ? "<empty url>" : page.url) << '\n';
-
-        		if (!page.url.empty())
-            		skippedUrls.insert(page.url);       // its links get skipped too
-
-        		continue;
-    			}
     			// runs before the upsert overwrites the old hash. hash is bound as a BLOB
+    			std::unordered_set<std::string> skippedUrls;
+
+			for (const auto& page : html_urls)
+			{
+    				// A URL is required to identify which frontier entry failed.
+    				if (page.url.empty())
+    				{
+        				std::cerr << "Skipping page with empty URL\n";
+        				continue;
+    				}
+
+    				// Empty HTML means the crawler failed to retrieve the document.
+    				if (page.html.empty())
+    				{
+        				std::cerr << "Crawl failed for: " << page.url << '\n';
+
+        				markFailed.bind(1, MAX_CRAWL_FAILURES);
+        				markFailed.bind(2, MAX_CRAWL_FAILURES);
+        				markFailed.bind(3, page.url);
+        				markFailed.exec();
+        				markFailed.reset();
+
+        				// Do not save links extracted from a failed document.
+        				skippedUrls.insert(page.url);
+
+        				continue;
+    				}
+
+    // Other invalid data is skipped, but does not count as a crawl failure.
+    if (page.contentHash.empty() ||
+        page.html.size() > static_cast<std::size_t>(INT_MAX))
+    {
+        std::cerr << "Skipping invalid page: " << page.url << '\n';
+
+        skippedUrls.insert(page.url);
+        continue;
+    }
 			dropStalePage.bind(1, page.url);
 			dropStalePage.bind(2, page.contentHash.data(),
 					static_cast<int>(page.contentHash.size()));
