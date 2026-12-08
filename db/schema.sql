@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS frontier (
 
 	isIndexed INTEGER NOT NULL DEFAULT 0
 		CHECK (isIndexed IN (0, 1)),
+	failCount INTEGER NOT NULL DEFAULT 0,
 
 	html BLOB,
 	contentHash BLOB
