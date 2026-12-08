@@ -7,6 +7,7 @@
 #include <zlib.h>
 #include <memory>
 #include <string>
+#include <cmath> 
 
 
 // each word apear in the doc have a place in the doc_map saved with its positions and offsets and all data matter
@@ -30,7 +31,7 @@ indexer::posting_map indexer::index_page(indexed_page &page)
     // now the page.body is clean
     // and we have the tokens stemmed and normalized
     std::vector<token> tokens = normalizer.normalize(page.content);
-
+    normalizer.clean_whitespace(title);
     page.token_count = tokens.size();
 
     for (auto &t : tokens)
@@ -49,6 +50,24 @@ indexer::posting_map indexer::index_page(indexed_page &page)
             posting_map[t.word].char_positions.push_back(t.offset);
         }
     }
+    //caluculate the weights and l2_nurm 
+    /*
+    l2_norm = sqrt( sum(w^2)of all tokens)
+    for each token 
+    w=> weight = 1 + log(tf);
+    tf=> term freq = count of term \ total terms in document 
+    */
+    double sum_w2 = 0 ;
+    for(auto &p: posting_map)
+    {   
+        p.second.weight = comupteweight(
+                                page.token_count, 
+                                p.second.word_positions.size());
+
+        sum_w2 = sum_w2 + (p.second.weight*p.second.weight) ;
+    }
+    page.l2_norm = std::sqrt(sum_w2);
+
     return posting_map;
 }
 
@@ -70,6 +89,7 @@ void indexer::inverted_index_map_filler(posting_map &posting_map, inverted_index
     }
    
 }
+
 void indexer::index(int batches_to_index)
 {
     // get pages from th db
@@ -179,4 +199,13 @@ bool indexer::decompress_html(std::string& data)
     data.assign(reinterpret_cast<char*>(out.get()), outLen);
     return true;
 
+}
+
+double indexer::comupteweight(int total_doc_count , 
+                              int count_of_term )
+{
+    //double tf = double(count_of_term) / double(total_doc_count);
+    double tf = double(count_of_term);
+    double w = 1 + std::log(tf);
+    return w;
 }
