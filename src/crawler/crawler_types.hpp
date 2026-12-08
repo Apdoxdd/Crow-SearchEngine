@@ -1,0 +1,60 @@
+#pragma once
+
+#include "database.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+
+struct crawler_config
+{
+    // Number of independent worker threads.
+    std::size_t worker_count = 1;
+
+    // Simultaneous downloads handled by EACH worker.
+    std::size_t max_concurrent_downloads_per_worker = 300;
+
+    // Number of completed pages accumulated before a DB write.
+    std::size_t database_batch_size = 500;
+
+    // Print statistics after this many completed downloads.
+    std::size_t stats_every_pages = 1000;
+
+    // Also print statistics after this much time.
+    std::chrono::seconds stats_interval{60};
+};
+
+struct crawler_stats
+{
+    // Request statistics.
+    std::atomic<std::uint64_t> requests_started{0};
+    std::atomic<std::uint64_t> requests_completed{0};
+
+    std::atomic<std::uint64_t> successful_downloads{0};
+    std::atomic<std::uint64_t> failed_downloads{0};
+
+    // HTTP response statistics.
+    std::atomic<std::uint64_t> http_2xx{0};
+    std::atomic<std::uint64_t> http_3xx{0};
+    std::atomic<std::uint64_t> http_4xx{0};
+    std::atomic<std::uint64_t> http_5xx{0};
+
+    // Transfer and processing statistics.
+    std::atomic<std::uint64_t> bytes_downloaded{0};
+    std::atomic<std::uint64_t> pages_saved{0};
+    std::atomic<std::uint64_t> links_extracted{0};
+
+    // Timing.
+    std::chrono::steady_clock::time_point start_time;
+};
+
+
+struct crawl_result
+{
+    // Compressed HTML and its content hash.
+    html_url page;
+
+    // Links extracted from that page.
+    page_links links;
+};

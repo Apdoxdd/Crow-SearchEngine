@@ -903,5 +903,39 @@ bool database::saveIndexedPages(
 	}
 }
 
+bool database::addSeedUrls(const std::vector<std::string>& urls)
+{
+    if (urls.empty())
+        return true;
+
+    try
+    {
+        SQLite::Transaction transaction(_db);
+
+        SQLite::Statement query(
+            _db,
+            "INSERT OR IGNORE INTO frontier (url) VALUES (?)"
+        );
+
+        for (const auto& url : urls)
+        {
+            if (url.empty())
+                continue;
+
+            query.bind(1, url);
+            query.exec();
+            query.reset();
+        }
+
+        transaction.commit();
+        return true;
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "Failed to insert seed URLs: "
+                  << e.what() << '\n';
+        return false;
+    }
+}
 
 

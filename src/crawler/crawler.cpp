@@ -1,0 +1,705 @@
+#include "crawler.hpp"
+#include "crawler_worker.hpp"
+
+#include <curl/curl.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+#include <memory>
+#include <thread>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+// ============================================================
+// crawler implementation
+// ============================================================
+
+struct crawler::implementation
+{
+    using clock = std::chrono::steady_clock;
+
+    explicit implementation(
+        database& db,
+        crawler_config config
+    )
+        : db(db),
+          config(std::move(config))
+    {
+    }
+
+    database& db;
+    const crawler_config config;
+
+    crawler_stats stats;
+
+    std::vector<std::unique_ptr<crawler_worker>> workers;
+
+    // URLs submitted to workers but not yet committed to the DB.
+    //
+    // A URL stays here while its result is:
+    // - being downloaded,
+    // - waiting in a worker's result queue,
+    // - waiting in the database batch,
+    // - or waiting for a failed database write to be retried.
+    std::unordered_set<std::string> in_flight;
+
+    // Results waiting for a database write.
+    std::vector<html_url> pending_pages;
+    std::vector<page_links> pending_links;
+
+    std::atomic<bool> stop_requested{false};
+    std::atomic<bool> crawl_started{false};
+
+    bool curl_initialized = false;
+
+    std::size_t next_worker = 0;
+
+    clock::time_point batch_started{};
+    clock::time_point last_stats_report{};
+
+    std::uint64_t last_reported_requests = 0;
+
+    // --------------------------------------------------------
+    // Configuration validation
+    // --------------------------------------------------------
+
+    bool validConfig() const noexcept
+    {
+        return config.worker_count > 0 &&
+               config.max_concurrent_downloads_per_worker > 0 &&
+               config.database_batch_size > 0;
+    }
+
+    // --------------------------------------------------------
+    // Worker management
+    // --------------------------------------------------------
+
+    bool startWorkers()
+    {
+        workers.reserve(config.worker_count);
+
+        for (std::size_t i = 0; i < config.worker_count; ++i)
+        {
+            auto worker = std::make_unique<crawler_worker>(
+                config,
+                stats
+            );
+
+            if (!worker->start())
+            {
+                std::cerr
+                    << "[Crawler] Failed to start worker "
+                    << i
+                    << '\n';
+
+                worker->stop();
+
+                stopWorkers();
+
+                return false;
+            }
+
+            workers.push_back(std::move(worker));
+        }
+
+        return true;
+    }
+
+    void stopWorkers()
+    {
+        for (auto& worker : workers)
+        {
+            if (worker)
+                worker->stop();
+        }
+
+        workers.clear();
+    }
+
+    bool allWorkersIdle() const noexcept
+    {
+        for (const auto& worker : workers)
+        {
+            if (!worker->isIdle())
+                return false;
+        }
+
+        return true;
+    }
+
+    // --------------------------------------------------------
+    // Result collection
+    // --------------------------------------------------------
+
+    bool collectResults()
+    {
+        bool collected_any = false;
+
+        for (auto& worker : workers)
+        {
+            crawl_result result;
+
+            while (worker->tryPopResult(result))
+            {
+                collected_any = true;
+
+                if (pending_pages.empty())
+                    batch_started = clock::now();
+
+                pending_pages.push_back(
+                    std::move(result.page)
+                );
+
+                pending_links.push_back(
+                    std::move(result.links)
+                );
+            }
+        }
+
+        return collected_any;
+    }
+
+    // --------------------------------------------------------
+    // Database batch handling
+    // --------------------------------------------------------
+
+    bool flushBatch()
+    {
+        if (pending_pages.empty())
+            return true;
+
+        bool saved = false;
+
+        try
+        {
+            saved = db.saveCrawledPages(
+                pending_pages,
+                pending_links
+            );
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr
+                << "[Crawler] Database write exception: "
+                << e.what()
+                << '\n';
+        }
+        catch (...)
+        {
+            std::cerr
+                << "[Crawler] Unknown database write exception.\n";
+        }
+
+        if (!saved)
+        {
+            std::cerr
+                << "[Crawler] Database batch write failed. "
+                << "The batch will be retried.\n";
+
+            return false;
+        }
+
+        std::uint64_t successfully_saved = 0;
+
+        // Remove URLs from the in-flight set only after the
+        // database confirms that the batch was committed.
+        for (const auto& page : pending_pages)
+        {
+            in_flight.erase(page.url);
+
+            if (!page.html.empty())
+                ++successfully_saved;
+        }
+
+        stats.pages_saved.fetch_add(
+            successfully_saved,
+            std::memory_order_relaxed
+        );
+
+        std::cout
+            << "[Crawler] Saved "
+            << pending_pages.size()
+            << " crawl results to the database."
+            << '\n';
+
+        pending_pages.clear();
+        pending_links.clear();
+
+        return true;
+    }
+
+    bool shouldFlushBatch() const noexcept
+    {
+        if (pending_pages.empty())
+            return false;
+
+        if (pending_pages.size() >= config.database_batch_size)
+            return true;
+
+        // Flush smaller batches periodically rather than keeping
+        // them in memory indefinitely.
+        constexpr auto MAX_BATCH_AGE = std::chrono::seconds(1);
+
+        return clock::now() - batch_started >= MAX_BATCH_AGE;
+    }
+
+    // --------------------------------------------------------
+    // URL dispatch
+    // --------------------------------------------------------
+
+    std::size_t totalWorkerCapacity() const noexcept
+    {
+        return config.worker_count *
+               config.max_concurrent_downloads_per_worker;
+    }
+
+    std::size_t nextFetchLimit() const noexcept
+    {
+        // getUrlsToCrawl() does not reserve or claim URLs.
+        //
+        // Therefore, request enough rows to get past URLs that
+        // are already in-flight and reach new pending URLs.
+        const std::size_t requested =
+            in_flight.size() + totalWorkerCapacity();
+
+        return std::min(
+            requested,
+            static_cast<std::size_t>(
+                std::numeric_limits<int>::max()
+            )
+        );
+    }
+
+    bool dispatchUrls()
+    {
+        if (workers.empty())
+            return false;
+
+        const std::size_t fetch_limit = nextFetchLimit();
+
+        if (fetch_limit == 0)
+            return false;
+
+        std::vector<std::string> urls;
+
+        bool query_successful = false;
+
+        try
+        {
+            query_successful = db.getUrlsToCrawl(
+                static_cast<int>(fetch_limit),
+                urls
+            );
+        }
+        catch (const std::exception& e)
+        {
+            std::cerr
+                << "[Crawler] Failed to retrieve URLs: "
+                << e.what()
+                << '\n';
+
+            return false;
+        }
+        catch (...)
+        {
+            std::cerr
+                << "[Crawler] Unknown error retrieving URLs.\n";
+
+            return false;
+        }
+
+        if (!query_successful)
+        {
+            std::cerr
+                << "[Crawler] Database URL query failed.\n";
+
+            return false;
+        }
+
+        bool dispatched_any = false;
+
+        for (auto& url : urls)
+        {
+            if (stop_requested.load(std::memory_order_relaxed))
+                break;
+
+            if (url.empty())
+                continue;
+
+            // Avoid dispatching a URL that has not yet been
+            // committed to the database.
+            auto [it, inserted] = in_flight.insert(url);
+
+            if (!inserted)
+                continue;
+
+            bool submitted = false;
+
+            // Try workers in round-robin order.
+            for (std::size_t attempt = 0;
+                 attempt < workers.size();
+                 ++attempt)
+            {
+                const std::size_t index =
+                    (next_worker + attempt) % workers.size();
+
+                auto& worker = workers[index];
+
+                if (!worker->hasCapacity())
+                    continue;
+
+                if (worker->submit(url))
+                {
+                    submitted = true;
+
+                    next_worker = (index + 1) % workers.size();
+
+                    break;
+                }
+            }
+
+            if (!submitted)
+            {
+                // No worker accepted the URL.
+                // It remains pending in the database.
+                in_flight.erase(it);
+                continue;
+            }
+
+
+            dispatched_any = true;
+        }
+
+        return dispatched_any;
+    }
+
+    // --------------------------------------------------------
+    // Statistics
+    // --------------------------------------------------------
+
+    void reportStats(bool force = false)
+    {
+        const auto now = clock::now();
+
+        const std::uint64_t completed =
+            stats.requests_completed.load(
+                std::memory_order_relaxed
+            );
+
+        const std::uint64_t successful =
+            stats.successful_downloads.load(
+                std::memory_order_relaxed
+            );
+
+        const std::uint64_t failed =
+            stats.failed_downloads.load(
+                std::memory_order_relaxed
+            );
+
+        const auto elapsed_since_report =
+            std::chrono::duration_cast<std::chrono::seconds>(
+                now - last_stats_report
+            );
+
+        const std::uint64_t completed_since_report =
+            completed - last_reported_requests;
+
+        const bool page_threshold_reached =
+            config.stats_every_pages > 0 &&
+            completed_since_report >= config.stats_every_pages;
+
+        const bool time_threshold_reached =
+            config.stats_interval.count() > 0 &&
+            elapsed_since_report >= config.stats_interval;
+
+        if (!force &&
+            !page_threshold_reached &&
+            !time_threshold_reached)
+        {
+            return;
+        }
+
+        const double seconds =
+            std::max(
+                1.0,
+                std::chrono::duration<double>(
+                    now - last_stats_report
+                ).count()
+            );
+
+        const double requests_per_minute =
+            static_cast<double>(completed_since_report) *
+            60.0 / seconds;
+
+        const auto bytes =
+            stats.bytes_downloaded.load(
+                std::memory_order_relaxed
+            );
+
+        const auto links =
+            stats.links_extracted.load(
+                std::memory_order_relaxed
+            );
+
+        const auto saved =
+            stats.pages_saved.load(
+                std::memory_order_relaxed
+            );
+
+        const auto http_2xx =
+            stats.http_2xx.load(
+                std::memory_order_relaxed
+            );
+
+        const auto http_3xx =
+            stats.http_3xx.load(
+                std::memory_order_relaxed
+            );
+
+        const auto http_4xx =
+            stats.http_4xx.load(
+                std::memory_order_relaxed
+            );
+
+        const auto http_5xx =
+            stats.http_5xx.load(
+                std::memory_order_relaxed
+            );
+
+        std::cout
+            << "\n"
+            << "================ CRAWLER STATISTICS ================\n"
+            << "Requests completed : " << completed << '\n'
+            << "Successful downloads: " << successful << '\n'
+            << "Failed downloads    : " << failed << '\n'
+            << "Pages saved to DB   : " << saved << '\n'
+            << "Links extracted     : " << links << '\n'
+            << "Requests/min        : "
+            << requests_per_minute << '\n'
+            << "Downloaded bytes    : " << bytes << '\n'
+            << "HTTP 2xx            : " << http_2xx << '\n'
+            << "HTTP 3xx            : " << http_3xx << '\n'
+            << "HTTP 4xx            : " << http_4xx << '\n'
+            << "HTTP 5xx            : " << http_5xx << '\n'
+            << "URLs in-flight      : " << in_flight.size() << '\n'
+            << "Pending DB batch    : " << pending_pages.size() << '\n'
+            << "=====================================================\n\n";
+
+        last_reported_requests = completed;
+        last_stats_report = now;
+    }
+
+    // --------------------------------------------------------
+    // Main manager loop
+    // --------------------------------------------------------
+
+    void run()
+    {
+        if (!validConfig())
+        {
+            std::cerr
+                << "[Crawler] Invalid crawler configuration.\n";
+
+            return;
+        }
+
+        const CURLcode curl_result =
+            curl_global_init(CURL_GLOBAL_DEFAULT);
+
+        if (curl_result != CURLE_OK)
+        {
+            std::cerr
+                << "[Crawler] curl_global_init failed: "
+                << curl_easy_strerror(curl_result)
+                << '\n';
+
+            return;
+        }
+
+        curl_initialized = true;
+
+        stats.start_time = clock::now();
+
+        last_stats_report = clock::now();
+
+        last_reported_requests = 0;
+
+        if (!startWorkers())
+        {
+            stopWorkers();
+
+            curl_global_cleanup();
+            curl_initialized = false;
+
+            return;
+        }
+
+        std::cout
+            << "[Crawler] Started with "
+            << config.worker_count
+            << " worker(s), "
+            << config.max_concurrent_downloads_per_worker
+            << " download slot(s) per worker."
+            << '\n';
+
+        bool database_retry_needed = false;
+
+        while (true)
+        {
+            // 1. Collect completed worker results.
+            collectResults();
+
+            // 2. Flush a full or sufficiently old batch.
+            if (shouldFlushBatch())
+            {
+                if (!flushBatch())
+                    database_retry_needed = true;
+                else
+                    database_retry_needed = false;
+            }
+
+            // 3. Stop accepting new work after stop() is called.
+            const bool stopping =
+                stop_requested.load(std::memory_order_relaxed);
+
+            if (!stopping && !database_retry_needed)
+            {
+                dispatchUrls();
+            }
+
+            // 4. During shutdown, let accepted work finish.
+            //    Workers remain active until all their accepted
+            //    tasks have produced results and those results
+            //    have been collected by the manager.
+            if (stopping && allWorkersIdle())
+            {
+                if (!pending_pages.empty())
+                {
+                    if (!flushBatch())
+                    {
+                        std::this_thread::sleep_for(
+                            std::chrono::seconds(1)
+                        );
+
+                        continue;
+                    }
+                }
+
+                break;
+            }
+
+            // 5. Report statistics.
+            reportStats();
+
+            // 6. Avoid busy-waiting when the DB has no pending URLs.
+            std::this_thread::sleep_for(
+                std::chrono::milliseconds(50)
+            );
+
+            // If a DB write failed, retry it after a short delay.
+            if (database_retry_needed)
+            {
+                std::this_thread::sleep_for(
+                    std::chrono::seconds(1)
+                );
+
+                if (flushBatch())
+                    database_retry_needed = false;
+            }
+        }
+
+        // Final statistics report.
+        reportStats(true);
+
+        // No work remains, so workers can now be stopped and joined.
+        stopWorkers();
+
+        if (curl_initialized)
+        {
+            curl_global_cleanup();
+            curl_initialized = false;
+        }
+
+        std::cout
+            << "[Crawler] Shutdown complete.\n";
+    }
+
+    // --------------------------------------------------------
+    // Public implementation methods
+    // --------------------------------------------------------
+
+    void crawl()
+    {
+        bool expected = false;
+
+        if (!crawl_started.compare_exchange_strong(
+                expected,
+                true,
+                std::memory_order_relaxed
+            ))
+        {
+            std::cerr
+                << "[Crawler] crawl() can only be called once.\n";
+
+            return;
+        }
+
+        run();
+    }
+
+    void stop() noexcept
+    {
+        stop_requested.store(
+            true,
+            std::memory_order_relaxed
+        );
+    }
+};
+
+
+// ============================================================
+// crawler public interface
+// ============================================================
+
+crawler::crawler(
+    database& db,
+    crawler_config config
+)
+    : impl_(
+          std::make_unique<implementation>(
+              db,
+              std::move(config)
+          )
+      )
+{
+}
+
+
+crawler::~crawler()
+{
+    stop();
+}
+
+
+void crawler::crawl()
+{
+    impl_->crawl();
+}
+
+
+void crawler::stop() noexcept
+{
+    if (impl_)
+        impl_->stop();
+}
+
+
+const crawler_stats& crawler::getStats() const noexcept
+{
+    return impl_->stats;
+}

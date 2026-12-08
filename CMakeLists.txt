@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(crow LANGUAGES C CXX)
 
+find_package(Threads REQUIRED)
+
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -60,6 +62,7 @@ add_library(ZLIB::ZLIB ALIAS zlibstatic)
 
 
 
+
 configure_file(
     ${CMAKE_SOURCE_DIR}/db/schema.sql 
     ${CMAKE_BINARY_DIR}/db/schema.sql 
@@ -67,9 +70,14 @@ configure_file(
 )
 
 
-add_executable(crow 
+add_executable(crow
     src/main.cpp
+
     db/database.cpp
+
+    src/crawler/crawler.cpp
+    src/crawler/crawler_worker.cpp
+
     src/indexer/indexer.cpp
     src/indexer/Normalizer.cpp
     src/indexer/HTML_Parser.cpp
@@ -77,17 +85,26 @@ add_executable(crow
     src/indexer/stemmer.cpp
 )
 
-target_link_libraries(crow PRIVATE 
-    CURL::libcurl 
-    LibXml2::LibXml2 
+target_compile_definitions(crow PRIVATE
+    CROW_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    CROW_BUILD_DIR="${CMAKE_BINARY_DIR}"
+)
+
+target_link_libraries(crow PRIVATE
+    CURL::libcurl
+    LibXml2::LibXml2
     SQLiteCpp
     Snowball::libstemmer
     ZLIB::ZLIB
+    Threads::Threads
 )
+
 target_include_directories(crow PRIVATE
-        ${CMAKE_SOURCE_DIR}/src/indexer
-        ${CMAKE_SOURCE_DIR}/db
-    )
+    ${CMAKE_SOURCE_DIR}/src/indexer
+    ${CMAKE_SOURCE_DIR}/src/crawler
+    ${CMAKE_SOURCE_DIR}/db
+)
+
 # ============================================================
 # TESTING
 # ============================================================

@@ -97,6 +97,7 @@ public:
 			int limit,
 			std::vector<std::string>& urls 
 			);
+	bool addSeedUrls(const std::vector<std::string>& urls);
 	
 	// INDEXER OPARTIONS
 	bool getPagesToIndex(
