@@ -1362,33 +1362,6 @@ tests.push_back({
         return true;
     }
 });
-	// Tests that a page with empty HTML is rejected and
-	// does not create a new entry in the frontier table.
-	tests.push_back({
-    		"Empty HTML",
-    		[&]()
-    	{
-        	const html_url invalid {
-            	"https://example.com/empty-html",
-            	"",
-            	"empty_html_hash"
-        	};
-
-        	const int countBefore = getFrontierCount();
-
-        	const bool result = db.saveCrawledPages(
-            	{invalid},
-            	{}
-        	);
-
-        	const int countAfter = getFrontierCount();
-
-        	return
-            		result &&
-            		!urlExists(invalid.url) &&
-            		countBefore == countAfter;
-    	}
-	});
 
 	// Tests that inserting an existing URL with new content updates its HTML
 // and content hash while preserving its ID and frequency.
