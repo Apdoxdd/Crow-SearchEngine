@@ -74,6 +74,7 @@ struct page_links
 };
 //////////////////////////////END: CRAWLER STRUCTS/////////////////////////////////////
 
+constexpr int MAX_CRAWL_FAILURES = 5;
 class database 
 {
 private:

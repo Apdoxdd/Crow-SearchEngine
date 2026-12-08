@@ -135,6 +135,30 @@ database::database(const std::string& dbPath, const std::string& schemaPath, db_
 
 	_db.exec(buffer.str());
 	transaction.commit();
+	// Add failCount column if it doesn't exist.
+{
+    SQLite::Statement query(_db,
+        "PRAGMA table_info(frontier)");
+
+    bool columnExists = false;
+
+    while (query.executeStep())
+    {
+        if (query.getColumn("name").getString() == "failCount")
+        {
+            columnExists = true;
+            break;
+        }
+    }
+
+    if (!columnExists)
+    {
+        _db.exec(
+            "ALTER TABLE frontier "
+            "ADD COLUMN failCount INTEGER NOT NULL DEFAULT 0"
+        );
+    }
+}
 }
 
 bool database::saveCrawledPages(
