@@ -16,7 +16,90 @@
 #include <vector>
 #include <iomanip>
 #include <sstream>
+#include <filesystem>
+#include <set>
 
+
+// ============================================================
+// Seeding
+// ============================================================
+
+const std::set<std::string>& defaultSeedUrls()
+{
+    // Edit this set to change the default seeds.
+    static const std::set<std::string> urls =
+    {
+        "https://www.imdb.com/list/ls006131498",
+        "https://www.discovermagazine.com/planet-earth/20-of-the-most-adorable-animals-to-help-make-anyones-day",
+        "https://www.nick.com/shows/dora-the-explorer",
+        "https://www.commonsensemedia.org/tv-reviews/dora-the-explorer",
+        "https://www.imdb.com/title/tt7547410/",
+        "https://www.rottentomatoes.com/browse/movies_at_home/genres:kids_and_family",
+        "https://www.netflix.com/browse/genre/783",
+        "https://www.directv.com/insider/top-cartoons-for-kids/",
+        "https://www.disneyplus.com/browse/kids",
+        "https://www.vudu.com/content/movies/kids-family",
+        "https://www.youtube.com/@NickJr",
+        "https://github.com/LoayAhmed304/search-engine",
+        "https://github.com",
+        "https://medium.com",
+        "https://www.bbc.com/news",
+        "https://www.theverge.com",
+        "https://leetcode.com/problemset",
+        "https://www.reddit.com/r/learnprogramming"
+    };
+
+    return urls;
+}
+
+std::string defaultDbPath()
+{
+#ifdef CROW_SOURCE_DIR
+    return (std::filesystem::path(CROW_SOURCE_DIR) / "db" / "search_engine.db").string();
+#else
+    return "db/search_engine.db";
+#endif
+}
+
+std::string defaultSchemaPath()
+{
+#ifdef CROW_BUILD_DIR
+    return (std::filesystem::path(CROW_BUILD_DIR) / "db" / "schema.sql").string();
+#else
+    return "db/schema.sql";
+#endif
+}
+
+bool seedDatabase(database& db, const std::set<std::string>& urls)
+{
+    const std::vector<std::string> list(urls.begin(), urls.end());
+
+    if (!db.addSeedUrls(list))
+    {
+        std::cerr << "[Crawler] Failed to insert seed URLs.\n";
+        return false;
+    }
+
+    return true;
+}
+
+bool seedDatabase(
+    const std::string& dbPath,
+    const std::string& schemaPath,
+    const std::set<std::string>& urls)
+{
+    try
+    {
+        database db(dbPath, schemaPath);
+        return seedDatabase(db, urls);
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "[Crawler] Could not open database for seeding: "
+                  << e.what() << '\n';
+        return false;
+    }
+}
 // ============================================================
 // crawler implementation
 // ============================================================
@@ -469,6 +552,8 @@ struct crawler::implementation
 
             return;
         }
+                if (config.seed_on_start && !seedDatabase(db, config.seed_urls))
+            return;
 
         const CURLcode curl_result =
             curl_global_init(CURL_GLOBAL_DEFAULT);

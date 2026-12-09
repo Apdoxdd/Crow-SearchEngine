@@ -269,6 +269,23 @@ if(BUILD_TESTS)
         WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     )
 
+    add_executable(crawler_tests
+    tests/crawler/crawler_tests.cpp
+    src/crawler/crawler.cpp
+    db/database.cpp
+)
+target_link_libraries(crawler_tests PRIVATE
+    CURL::libcurl LibXml2::LibXml2 SQLiteCpp ZLIB::ZLIB Threads::Threads
+)
+if(WIN32)
+    target_link_libraries(crawler_tests PRIVATE ws2_32)
+endif()
+target_include_directories(crawler_tests PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/crawler ${CMAKE_SOURCE_DIR}/db
+)
+add_test(NAME crawler_tests COMMAND crawler_tests)
+set_tests_properties(crawler_tests PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
 endif()
 
 

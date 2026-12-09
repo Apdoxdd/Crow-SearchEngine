@@ -35,6 +35,10 @@
 namespace
 {
 
+// Limits applied to every download.
+constexpr long DOWNLOAD_TIMEOUT_SECONDS = 70;
+constexpr std::size_t MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024; // 5 MB
+
 constexpr std::array<std::uint32_t, 64> SHA256_K =
 {
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5,
@@ -552,6 +556,9 @@ std::size_t writeCallback(
     }
 
     const std::size_t bytes = size * nmemb;
+	// Abort the transfer once the body exceeds the size limit.
+    if (task->html.size() + bytes > MAX_DOWNLOAD_BYTES)
+        return 0;
 
     try
     {
@@ -689,6 +696,17 @@ struct crawler_worker::implementation
                 task.easy_handle,
                 CURLOPT_NOSIGNAL,
                 1L
+            );
+                curl_easy_setopt(
+                task.easy_handle,
+                CURLOPT_TIMEOUT,
+                DOWNLOAD_TIMEOUT_SECONDS
+            );
+
+            curl_easy_setopt(
+                task.easy_handle,
+                CURLOPT_MAXFILESIZE_LARGE,
+                static_cast<curl_off_t>(MAX_DOWNLOAD_BYTES)
             );
         }
 

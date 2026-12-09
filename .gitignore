@@ -2,4 +2,4 @@ build/*
 .cache/
 **/temp/*
 !**/temp/.gitkeep
-db/*.db
+db/*.db*

@@ -6,6 +6,30 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <set>
+#include <string>
+
+
+// Default seed URLs (edit the set in crawler.cpp).
+const std::set<std::string>& defaultSeedUrls();
+
+// Default database/schema locations (same ones main.cpp used).
+std::string defaultDbPath();
+std::string defaultSchemaPath();
+
+// Seeds using an already-open database.
+bool seedDatabase(
+    database& db,
+    const std::set<std::string>& urls = defaultSeedUrls()
+);
+
+// Opens a database like the database constructor does, then seeds it.
+// Every argument is optional: omit them to use the defaults.
+bool seedDatabase(
+    const std::string& dbPath = defaultDbPath(),
+    const std::string& schemaPath = defaultSchemaPath(),
+    const std::set<std::string>& urls = defaultSeedUrls()
+);
 
 struct crawler_config
 {
@@ -23,6 +47,10 @@ struct crawler_config
 
     // Also print statistics after this much time.
     std::chrono::seconds stats_interval{60};
+
+        // Seed the database with seed_urls when crawl() starts.
+    bool seed_on_start = true;
+    std::set<std::string> seed_urls = defaultSeedUrls();
 };
 
 struct crawler_stats
