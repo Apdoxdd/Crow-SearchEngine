@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS pages (
 		REFERENCES frontier(id) ON DELETE CASCADE,
 	url TEXT NOT NULL,
 
+	title TEXT NOT NULL DEFAULT '',
+
 	token_count INTEGER NOT NULL DEFAULT 0
 		CHECK (token_count >= 0),
 

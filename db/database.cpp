@@ -731,8 +731,8 @@ bool database::saveIndexedPages(
 
 		SQLite::Statement insertPage(
 				_db,
-				"INSERT INTO pages (id, url, token_count, l2_norm, content) "
-				"VALUES (?, ?, ?, ?, ?);"
+				"INSERT INTO pages (id, url, title, token_count, l2_norm, content) "
+				"VALUES (?, ?, ?, ?, ?, ?);"
 				);
 
 		SQLite::Statement findToken(
@@ -822,13 +822,15 @@ bool database::saveIndexedPages(
 
 			// content can be large: bindNoCopy hands sqlite the string itself instead
 			// of a copy. safe because 'page' outlives the exec() right below
-			insertPage.bind(1, page.id);
-			insertPage.bind(2, page.url);
-			insertPage.bind(3, page.token_count);
-			insertPage.bind(4, page.l2_norm);
-			insertPage.bindNoCopy(5, page.content);
-			insertPage.exec();
-			insertPage.reset();
+
+			insertPage.bind(1, page.id);                 
+			insertPage.bind(2, page.url);                
+			insertPage.bind(3, page.title);              
+			insertPage.bind(4, page.token_count);        
+			insertPage.bind(5, page.l2_norm);            
+			insertPage.bindNoCopy(6, page.content);      
+			insertPage.exec();                           
+			insertPage.reset();                          
 
 			savedPages.insert(page.id);
 		}
