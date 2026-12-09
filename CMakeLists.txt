@@ -83,6 +83,9 @@ add_executable(crow
     src/indexer/HTML_Parser.cpp
     src/indexer/tokenizer.cpp
     src/indexer/stemmer.cpp
+
+    src/ranker/ranker.cpp
+    src/ranker/pageranker.cpp
 )
 
 target_compile_definitions(crow PRIVATE

@@ -1,6 +1,9 @@
-#include "crawler.hpp"
+#include "crawler/crawler.hpp"
 #include "database.hpp"
+#include "indexer/Normalizer.hpp"
+#include "ranker/ranker.hpp"
 
+#include <vector>
 #include <chrono>
 #include <iostream>
 #include <string>
@@ -55,5 +58,27 @@ int main()
 
     std::cout << "Crawler stopped.\n";
 
-    return 0;
+    std::string query;
+    Normalizer normalizer;
+
+    std::vector<DocumentMeta> documentMeta; // Sameh::Populate this with ALL documents metadata (not efficent I know but for now)
+    
+    while(true)
+    {    
+        std::cout << "Enter your query: ";
+        std::getline(std::cin, query);
+
+        std::vector<token> queryTokens = normalizer.normalize(query);
+
+        std::vector<PostingList> matchedLists; // Sameh::Populate this with the posting lists for the query tokens only
+        
+        Ranker ranker(matchedLists, documentMeta);
+        std::vector<ScoredDoc> rankedDocs = ranker.rankTopK(20);
+        
+        for (int i=0; i<rankedDocs.size(); i++)
+        {
+            std::cout << "Rank " << i+1 << ": " << rankedDocs[i].doc_id << " | url: " << ranker.documentMeta_[rankedDocs[i].doc_id].url << std::endl;
+        }
+    }
+
 }

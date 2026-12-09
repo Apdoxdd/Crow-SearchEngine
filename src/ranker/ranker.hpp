@@ -1,4 +1,5 @@
 #pragma once
+#include <map>
 #include <string>
 #include <vector>
 
@@ -41,13 +42,9 @@ class Ranker
         unsigned int RRF_K = 60;
 
         const std::vector<PostingList>& matchedLists_;   // Only lists for query terms
-        const std::vector<DocumentMeta>& documentMeta_;
-
         // Precomputed once per query in constructor
         std::vector<double> queryTermWeights_;           // w_{t,q} aligned with matchedLists_
         double queryNorm_ = 0.0;                         // |V(q)|
-        // Constructor that needs the matched posting lists and document metadata to compute scores
-        Ranker(const std::vector<PostingList>& matchedLists, const std::vector<DocumentMeta>& documentMeta);
 
         // Per-document scoring 
         double cosineScore(unsigned int doc_id) const;
@@ -58,7 +55,13 @@ class Ranker
         double finalScore(unsigned int doc_id) const;
 
     public:
+
+        const std::vector<DocumentMeta>& documentMeta_;
+
+
+        // Constructor that needs the matched posting lists and document metadata to compute scores
+        Ranker(const std::vector<PostingList>& matchedLists, const std::vector<DocumentMeta>& documentMeta);
+
         // Walks matchedLists_ across candidate doc_ids and returns the top K results
         std::vector<ScoredDoc> rankTopK(int k = 10) const;
 };
-
