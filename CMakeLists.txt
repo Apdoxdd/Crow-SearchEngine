@@ -32,7 +32,7 @@ add_subdirectory(third-party/curl EXCLUDE_FROM_ALL)
 
 # libxml2
 set(LIBXML2_WITH_PYTHON OFF CACHE BOOL "" FORCE)
-set(LIBXML2_WITH_ICONV OFF CACHE BOOL "" FORCE)
+set(LIBXML2_WITH_ICONV ON CACHE BOOL "" FORCE)
 set(LIBXML2_WITH_LZMA OFF CACHE BOOL "" FORCE)
 set(LIBXML2_WITH_ZLIB OFF CACHE BOOL "" FORCE)
 set(LIBXML2_WITH_TESTS OFF CACHE BOOL "" FORCE)
@@ -125,6 +125,28 @@ if(BUILD_TESTS)
     # --------------------------------------------------------
     # Indexer Tests
     # --------------------------------------------------------
+
+        add_executable(real_pages_test
+        tests/indexer/real_pages_test.cpp
+        src/indexer/HTML_Parser.cpp
+        src/indexer/tokenizer.cpp
+        src/indexer/stemmer.cpp
+        src/indexer/Normalizer.cpp
+        src/indexer/indexer.cpp
+        db/database.cpp
+    )
+
+    target_link_libraries(real_pages_test PRIVATE
+        LibXml2::LibXml2
+        Snowball::libstemmer
+        ZLIB::ZLIB
+        SQLiteCpp
+    )
+
+    target_include_directories(real_pages_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/src/indexer
+        ${CMAKE_SOURCE_DIR}/db
+    )
 
     #html_parser_test
     add_executable(html_parser_test
