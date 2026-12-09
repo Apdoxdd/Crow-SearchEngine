@@ -44,6 +44,14 @@ struct crawler_stats
     std::atomic<std::uint64_t> bytes_downloaded{0};
     std::atomic<std::uint64_t> pages_saved{0};
     std::atomic<std::uint64_t> links_extracted{0};
+        // Time spent in link extraction only (matches your parse_seconds).
+    std::atomic<std::uint64_t> parse_nanoseconds{0};
+    std::atomic<std::uint64_t> parse_calls{0};
+
+    // Failure breakdown (matches your fail_timeout / fail_http / fail_other).
+    std::atomic<std::uint64_t> fail_timeout{0};
+    std::atomic<std::uint64_t> fail_http{0};
+    std::atomic<std::uint64_t> fail_other{0};
 
     // Timing.
     std::chrono::steady_clock::time_point start_time;

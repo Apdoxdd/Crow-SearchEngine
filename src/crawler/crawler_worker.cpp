@@ -2,6 +2,7 @@
 
 #include <curl/curl.h>
 
+#include <chrono>
 #include <libxml/HTMLparser.h>
 #include <libxml/tree.h>
 #include <libxml/xpath.h>
@@ -783,13 +784,27 @@ struct crawler_worker::implementation
         result.page.url = url;
         result.page.contentHash = sha256(html);
 
-        std::unordered_set<std::string> extracted_links;
+	        std::unordered_set<std::string> extracted_links;
+
+        const auto parse_start = std::chrono::steady_clock::now();
 
         extractLinks(
             url,
             html,
             extracted_links
         );
+
+        const auto parse_ns =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - parse_start
+            ).count();
+
+        stats.parse_nanoseconds.fetch_add(
+            static_cast<std::uint64_t>(parse_ns),
+            std::memory_order_relaxed
+        );
+
+        stats.parse_calls.fetch_add(1, std::memory_order_relaxed);
 
         result.links.url = url;
 
@@ -868,10 +883,12 @@ struct crawler_worker::implementation
 
         crawl_result crawl_result;
 
-        bool successful =
+	        const bool http_ok =
             result == CURLE_OK &&
             http_status >= 200 &&
             http_status < 300;
+
+        bool successful = http_ok;
 
         if (successful)
         {
@@ -897,6 +914,12 @@ struct crawler_worker::implementation
                 1,
                 std::memory_order_relaxed
             );
+                        if (result == CURLE_OPERATION_TIMEDOUT)
+                stats.fail_timeout.fetch_add(1, std::memory_order_relaxed);
+            else if (result == CURLE_OK && !http_ok)
+                stats.fail_http.fetch_add(1, std::memory_order_relaxed);
+            else
+                stats.fail_other.fetch_add(1, std::memory_order_relaxed);
 
             crawl_result.page.url = task.url;
 

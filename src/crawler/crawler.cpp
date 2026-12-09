@@ -14,6 +14,8 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
+#include <iomanip>
+#include <sstream>
 
 // ============================================================
 // crawler implementation
@@ -62,7 +64,7 @@ struct crawler::implementation
     clock::time_point batch_started{};
     clock::time_point last_stats_report{};
 
-    std::uint64_t last_reported_requests = 0;
+    std::uint64_t last_reported_successes = 0;
 
     // --------------------------------------------------------
     // Configuration validation
@@ -92,10 +94,10 @@ struct crawler::implementation
 
             if (!worker->start())
             {
-                std::cerr
+                /*std::cerr
                     << "[Crawler] Failed to start worker "
                     << i
-                    << '\n';
+                    << '\n';*/
 
                 worker->stop();
 
@@ -184,10 +186,11 @@ struct crawler::implementation
         }
         catch (const std::exception& e)
         {
-            std::cerr
+            /*std::cerr
                 << "[Crawler] Database write exception: "
                 << e.what()
                 << '\n';
+                */
         }
         catch (...)
         {
@@ -221,11 +224,12 @@ struct crawler::implementation
             std::memory_order_relaxed
         );
 
-        std::cout
+        /*std::cout
             << "[Crawler] Saved "
             << pending_pages.size()
             << " crawl results to the database."
             << '\n';
+            */
 
         pending_pages.clear();
         pending_links.clear();
@@ -382,36 +386,24 @@ struct crawler::implementation
     // Statistics
     // --------------------------------------------------------
 
-    void reportStats(bool force = false)
+        void reportStats(bool force = false)
     {
         const auto now = clock::now();
 
-        const std::uint64_t completed =
-            stats.requests_completed.load(
-                std::memory_order_relaxed
-            );
-
         const std::uint64_t successful =
-            stats.successful_downloads.load(
-                std::memory_order_relaxed
-            );
+            stats.successful_downloads.load(std::memory_order_relaxed);
 
-        const std::uint64_t failed =
-            stats.failed_downloads.load(
-                std::memory_order_relaxed
-            );
+        const std::uint64_t successes_since_report =
+            successful - last_reported_successes;
 
         const auto elapsed_since_report =
             std::chrono::duration_cast<std::chrono::seconds>(
                 now - last_stats_report
             );
 
-        const std::uint64_t completed_since_report =
-            completed - last_reported_requests;
-
         const bool page_threshold_reached =
             config.stats_every_pages > 0 &&
-            completed_since_report >= config.stats_every_pages;
+            successes_since_report >= config.stats_every_pages;
 
         const bool time_threshold_reached =
             config.stats_interval.count() > 0 &&
@@ -424,75 +416,45 @@ struct crawler::implementation
             return;
         }
 
-        const double seconds =
-            std::max(
-                1.0,
-                std::chrono::duration<double>(
-                    now - last_stats_report
-                ).count()
-            );
+        // Which trigger fired.
+        const char* trigger =
+            force                  ? "final" :
+            page_threshold_reached ? "1000 pages" :
+                                     "60 s";
 
-        const double requests_per_minute =
-            static_cast<double>(completed_since_report) *
-            60.0 / seconds;
+        // Same metric as your version: cumulative successes / minutes since start.
+        const double total_seconds =
+            std::chrono::duration<double>(now - stats.start_time).count();
 
-        const auto bytes =
-            stats.bytes_downloaded.load(
-                std::memory_order_relaxed
-            );
+        const double mins = std::max(total_seconds, 1e-9) / 60.0;
+        const double pages_per_min = successful / mins;
 
-        const auto links =
-            stats.links_extracted.load(
-                std::memory_order_relaxed
-            );
+        const std::uint64_t parse_calls =
+            stats.parse_calls.load(std::memory_order_relaxed);
 
-        const auto saved =
-            stats.pages_saved.load(
-                std::memory_order_relaxed
-            );
+        const double parse_seconds =
+            stats.parse_nanoseconds.load(std::memory_order_relaxed) / 1e9;
 
-        const auto http_2xx =
-            stats.http_2xx.load(
-                std::memory_order_relaxed
-            );
+        const double ms_per_page =
+            parse_calls ? parse_seconds * 1000.0 / parse_calls : 0.0;
 
-        const auto http_3xx =
-            stats.http_3xx.load(
-                std::memory_order_relaxed
-            );
+        std::ostringstream line;
+        line << std::fixed << std::setprecision(1)
+             << "[stats: " << trigger << "] "
+             << pages_per_min << " pages/min (" << successful << " pages) "
+             << "parse=" << parse_seconds << "s of " << total_seconds << "s, "
+             << std::setprecision(2) << ms_per_page << " ms/page "
+             << "fail: timeout " << stats.fail_timeout.load(std::memory_order_relaxed)
+             << " http "         << stats.fail_http.load(std::memory_order_relaxed)
+             << " other "        << stats.fail_other.load(std::memory_order_relaxed)
+             << '\n';
 
-        const auto http_4xx =
-            stats.http_4xx.load(
-                std::memory_order_relaxed
-            );
+        std::cout << line.str();
 
-        const auto http_5xx =
-            stats.http_5xx.load(
-                std::memory_order_relaxed
-            );
-
-        std::cout
-            << "\n"
-            << "================ CRAWLER STATISTICS ================\n"
-            << "Requests completed : " << completed << '\n'
-            << "Successful downloads: " << successful << '\n'
-            << "Failed downloads    : " << failed << '\n'
-            << "Pages saved to DB   : " << saved << '\n'
-            << "Links extracted     : " << links << '\n'
-            << "Requests/min        : "
-            << requests_per_minute << '\n'
-            << "Downloaded bytes    : " << bytes << '\n'
-            << "HTTP 2xx            : " << http_2xx << '\n'
-            << "HTTP 3xx            : " << http_3xx << '\n'
-            << "HTTP 4xx            : " << http_4xx << '\n'
-            << "HTTP 5xx            : " << http_5xx << '\n'
-            << "URLs in-flight      : " << in_flight.size() << '\n'
-            << "Pending DB batch    : " << pending_pages.size() << '\n'
-            << "=====================================================\n\n";
-
-        last_reported_requests = completed;
+        last_reported_successes = successful;
         last_stats_report = now;
     }
+
 
     // --------------------------------------------------------
     // Main manager loop
@@ -527,7 +489,7 @@ struct crawler::implementation
 
         last_stats_report = clock::now();
 
-        last_reported_requests = 0;
+        last_reported_successes = 0;
 
         if (!startWorkers())
         {

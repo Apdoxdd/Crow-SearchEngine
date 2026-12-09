@@ -326,14 +326,14 @@ bool database::saveCrawledPages(
     				// A URL is required to identify which frontier entry failed.
     				if (page.url.empty())
     				{
-        				std::cerr << "Skipping page with empty URL\n";
+        				//std::cerr << "Skipping page with empty URL\n";
         				continue;
     				}
 
     				// Empty HTML means the crawler failed to retrieve the document.
     				if (page.html.empty())
     				{
-        				std::cerr << "Crawl failed for: " << page.url << '\n';
+        				//std::cerr << "Crawl failed for: " << page.url << '\n';
 
         				markFailed.bind(1, MAX_CRAWL_FAILURES);
         				markFailed.bind(2, MAX_CRAWL_FAILURES);
@@ -351,7 +351,7 @@ bool database::saveCrawledPages(
     if (page.contentHash.empty() ||
         page.html.size() > static_cast<std::size_t>(INT_MAX))
     {
-        std::cerr << "Skipping invalid page: " << page.url << '\n';
+        //std::cerr << "Skipping invalid page: " << page.url << '\n';
 
         skippedUrls.insert(page.url);
         continue;
@@ -400,7 +400,7 @@ bool database::saveCrawledPages(
 			// bad entry: no source url
     			if (page.url.empty())
     			{
-        			std::cerr << "Skipping link entry with empty source URL\n";
+        			//std::cerr << "Skipping link entry with empty source URL\n";
         			continue;
     			}
     			// invalid or duplicate-content page: don't save its links
@@ -415,8 +415,8 @@ bool database::saveCrawledPages(
 
     			if (hasEmptyLink)
     			{
-        			std::cerr << "Skipping link entry with an empty link: "
-                  			  << page.url << '\n';
+        			//std::cerr << "Skipping link entry with an empty link: "
+                  		//	  << page.url << '\n';
         			continue;
     			}
     			bool sourceInserted = false;
