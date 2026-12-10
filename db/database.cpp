@@ -17,6 +17,7 @@
 #include <charconv>
 #include <cmath>
 #include <functional>
+#include <limits>
 
 namespace 
 {
@@ -940,4 +941,214 @@ bool database::addSeedUrls(const std::vector<std::string>& urls)
     }
 }
 
+bool database::getLinkGraph(link_graph& graph)
+{
+    // Clear the output in case it contains data from a previous call.
+    graph = {};
 
+    try
+    {
+        link_graph result;
+
+        // A consistent snapshot is important because we read nodes and
+        // edges using separate SQL queries.
+        SQLite::Transaction transaction(_db);
+
+        ////////////////////////////////// LOAD NODES //////////////////////////////////
+
+        SQLite::Statement countQuery(
+            _db,
+            "SELECT COUNT(*) FROM frontier;"
+        );
+
+        if (!countQuery.executeStep())
+            throw std::runtime_error("Failed to count frontier entries");
+
+        const std::int64_t nodeCount =
+            countQuery.getColumn(0).getInt64();
+
+        // adjacency stores indexes as unsigned int.
+        // Valid indexes range from 0 through UINT_MAX.
+        if (static_cast<std::uint64_t>(nodeCount) >
+            static_cast<std::uint64_t>(
+                std::numeric_limits<unsigned int>::max()
+            ) + 1ULL)
+        {
+            throw std::runtime_error(
+                "Frontier is too large for unsigned int graph indexes"
+            );
+        }
+
+        result.ids.reserve(static_cast<std::size_t>(nodeCount));
+        result.adjacency.reserve(static_cast<std::size_t>(nodeCount));
+
+        // Translate database IDs into compact graph indexes.
+        std::unordered_map<std::int64_t, unsigned int> idToIndex;
+        idToIndex.reserve(static_cast<std::size_t>(nodeCount));
+
+        SQLite::Statement nodesQuery(
+            _db,
+            "SELECT id "
+            "FROM frontier "
+            "ORDER BY id;"
+        );
+
+        while (nodesQuery.executeStep())
+        {
+            const std::int64_t id =
+                nodesQuery.getColumn(0).getInt64();
+
+            const auto index =
+                static_cast<unsigned int>(result.ids.size());
+
+            result.ids.push_back(id);
+            result.adjacency.emplace_back();
+
+            idToIndex.emplace(id, index);
+        }
+
+        ////////////////////////////////// LOAD EDGES //////////////////////////////////
+
+        SQLite::Statement edgesQuery(
+            _db,
+            "SELECT source_id, target_id "
+            "FROM page_links "
+            "ORDER BY source_id, target_id;"
+        );
+
+        while (edgesQuery.executeStep())
+        {
+            const std::int64_t sourceId =
+                edgesQuery.getColumn(0).getInt64();
+
+            const std::int64_t targetId =
+                edgesQuery.getColumn(1).getInt64();
+
+            const auto source = idToIndex.find(sourceId);
+            const auto target = idToIndex.find(targetId);
+
+            // Every edge must reference existing frontier entries.
+            if (source == idToIndex.end() ||
+                target == idToIndex.end())
+            {
+                throw std::runtime_error(
+                    "page_links contains an ID missing from frontier"
+                );
+            }
+
+            result.adjacency[source->second].push_back(target->second);
+        }
+
+        transaction.commit();
+
+        // Only expose the graph after successfully loading everything.
+        graph = std::move(result);
+
+        return true;
+    }
+    catch (const SQLite::Exception& e)
+    {
+        graph = {};
+
+        std::cerr << "getLinkGraph SQLite error "
+                  << e.getErrorCode()
+                  << " (extended " << e.getExtendedErrorCode() << "): "
+                  << e.what() << '\n';
+
+        return false;
+    }
+    catch (const std::exception& e)
+    {
+        graph = {};
+
+        std::cerr << "getLinkGraph failed: "
+                  << e.what() << '\n';
+
+        return false;
+    }
+}
+
+
+bool database::savePageRanks(
+    const std::vector<std::int64_t>& ids,
+    const std::vector<double>& ranks)
+{
+    // Both vectors must describe the same number of nodes.
+    if (ids.size() != ranks.size())
+    {
+        std::cerr << "savePageRanks: IDs and ranks have different sizes\n";
+        return false;
+    }
+
+    if (ids.empty())
+        return true;
+
+    try
+    {
+        // Validate everything before starting the transaction.
+        std::unordered_set<std::int64_t> uniqueIds;
+        uniqueIds.reserve(ids.size());
+
+        for (std::size_t i = 0; i < ids.size(); ++i)
+        {
+            if (ids[i] <= 0)
+            {
+                std::cerr << "savePageRanks: Invalid database ID\n";
+                return false;
+            }
+
+            if (!uniqueIds.insert(ids[i]).second)
+            {
+                std::cerr << "savePageRanks: Duplicate database ID\n";
+                return false;
+            }
+
+            if (!std::isfinite(ranks[i]) || ranks[i] < 0.0)
+            {
+                std::cerr << "savePageRanks: Invalid PageRank value\n";
+                return false;
+            }
+        }
+
+        SQLite::Transaction transaction(
+            _db,
+            SQLite::TransactionBehavior::IMMEDIATE
+        );
+
+        SQLite::Statement updateRank(
+            _db,
+            "UPDATE pages "
+            "SET pageRank = ? "
+            "WHERE id = ?;"
+        );
+
+        for (std::size_t i = 0; i < ids.size(); ++i)
+        {
+            updateRank.bind(1, ranks[i]);
+            updateRank.bind(2, ids[i]);
+
+            updateRank.exec();
+            updateRank.reset();
+        }
+
+        transaction.commit();
+
+        return true;
+    }
+    catch (const SQLite::Exception& e)
+    {
+        std::cerr << "savePageRanks SQLite error "
+                  << e.getErrorCode()
+                  << " (extended " << e.getExtendedErrorCode() << "): "
+                  << e.what() << '\n';
+
+        return false;
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "savePageRanks failed: "
+                  << e.what() << '\n';
+
+        return false;
+    }
+}

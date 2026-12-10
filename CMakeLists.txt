@@ -105,6 +105,7 @@ target_link_libraries(crow PRIVATE
 target_include_directories(crow PRIVATE
     ${CMAKE_SOURCE_DIR}/src/indexer
     ${CMAKE_SOURCE_DIR}/src/crawler
+    ${CMAKE_SOURCE_DIR}/src/ranker
     ${CMAKE_SOURCE_DIR}/db
 )
 
@@ -288,6 +289,35 @@ target_include_directories(crawler_tests PRIVATE
 )
 add_test(NAME crawler_tests COMMAND crawler_tests)
 set_tests_properties(crawler_tests PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+    # --------------------------------------------------------
+    # Database - PageRank Tests
+    # --------------------------------------------------------
+
+    add_executable(db_pageRanker_tests
+        tests/db/db_pageRanker_tests.cpp
+        db/database.cpp
+        src/ranker/pageranker.cpp
+    )
+
+    target_link_libraries(db_pageRanker_tests PRIVATE
+        SQLiteCpp
+        Threads::Threads
+    )
+
+    target_include_directories(db_pageRanker_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/db
+        ${CMAKE_SOURCE_DIR}/src/ranker
+    )
+
+    add_test(
+        NAME db_pageRanker_tests
+        COMMAND db_pageRanker_tests
+    )
+
+    set_tests_properties(db_pageRanker_tests PROPERTIES
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    )
 
 endif()
 

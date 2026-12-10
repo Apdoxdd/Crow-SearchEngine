@@ -75,6 +75,21 @@ struct page_links
 };
 //////////////////////////////END: CRAWLER STRUCTS/////////////////////////////////////
 
+
+
+//////////////////////////////// PAGERANK STRUCTS //////////////////////////////////
+
+struct link_graph
+{
+    // Database ID corresponding to each graph node.
+    std::vector<std::int64_t> ids;
+
+    // Outgoing edges, represented using graph indexes rather than database IDs.
+    std::vector<std::vector<unsigned int>> adjacency;
+};
+
+//////////////////////////// END: PAGERANK STRUCTS ////////////////////////////////
+
 constexpr int MAX_CRAWL_FAILURES = 5;
 class database 
 {
@@ -109,4 +124,12 @@ public:
 			const std::vector<indexed_page>& pages,
 			const std::vector<term_entry>& terms
 			);
+
+	    // PAGERANK OPERATIONS
+    	bool getLinkGraph(link_graph& graph);
+
+    	bool savePageRanks(
+        	const std::vector<std::int64_t>& ids,
+        	const std::vector<double>& ranks
+    	);
 };
