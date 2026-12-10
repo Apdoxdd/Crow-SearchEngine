@@ -13,21 +13,25 @@
 #include <string>
 #include <vector>
 
-const std::filesystem::path PAGERANK_DB_PATH {
+const std::filesystem::path PAGERANK_DB_PATH{
     "tests/db/temp/pageranker_tests.db"
 };
 
-const std::filesystem::path SCHEMA_PATH {
+const std::filesystem::path SCHEMA_PATH{
     "db/schema.sql"
 };
 
-/////////////////////// TEST HELPERS ///////////////////////////////
+constexpr double RANK_EPSILON = 2e-6;
+
+//////////////////////////// TEST RUNNER ////////////////////////////
 
 struct test_case
 {
     std::string name;
     std::function<bool()> run;
 };
+
+//////////////////////////// DB HELPERS ////////////////////////////
 
 void removeDbFiles(const std::filesystem::path& path)
 {
@@ -38,15 +42,14 @@ void removeDbFiles(const std::filesystem::path& path)
     std::filesystem::remove(path.string() + "-shm", ec);
 }
 
-// Reads the first column of the first row as an integer.
 std::int64_t scalar(const std::string& sql)
 {
-    SQLite::Database inspect(
+    SQLite::Database db(
         PAGERANK_DB_PATH.string(),
         SQLite::OPEN_READONLY
     );
 
-    SQLite::Statement query(inspect, sql);
+    SQLite::Statement query(db, sql);
 
     if (!query.executeStep())
         return -1;
@@ -54,33 +57,33 @@ std::int64_t scalar(const std::string& sql)
     return query.getColumn(0).getInt64();
 }
 
-// Reads the first column of the first row as a double.
 double realScalar(const std::string& sql)
 {
-    SQLite::Database inspect(
+    SQLite::Database db(
         PAGERANK_DB_PATH.string(),
         SQLite::OPEN_READONLY
     );
 
-    SQLite::Statement query(inspect, sql);
+    SQLite::Statement query(db, sql);
 
     if (!query.executeStep())
+        return std::numeric_limits<double>::quiet_NaN();
+
+    if (query.getColumn(0).isNull())
         return std::numeric_limits<double>::quiet_NaN();
 
     return query.getColumn(0).getDouble();
 }
 
-// Returns the frontier ID associated with a URL.
-// Returns -1 if it does not exist.
 std::int64_t getFrontierId(const std::string& url)
 {
-    SQLite::Database inspect(
+    SQLite::Database db(
         PAGERANK_DB_PATH.string(),
         SQLite::OPEN_READONLY
     );
 
     SQLite::Statement query(
-        inspect,
+        db,
         "SELECT id FROM frontier WHERE url = ?;"
     );
 
@@ -92,64 +95,89 @@ std::int64_t getFrontierId(const std::string& url)
     return query.getColumn(0).getInt64();
 }
 
-// Returns the stored PageRank of a page.
 double getPageRank(std::int64_t id)
 {
-    SQLite::Database inspect(
+    SQLite::Database db(
         PAGERANK_DB_PATH.string(),
         SQLite::OPEN_READONLY
     );
 
     SQLite::Statement query(
-        inspect,
+        db,
+        "SELECT pageRank FROM pages WHERE id = ?;"
+    );
+
+    query.bind(1, id);
+
+    if (!query.executeStep() || query.getColumn(0).isNull())
+        return std::numeric_limits<double>::quiet_NaN();
+
+    return query.getColumn(0).getDouble();
+}
+
+bool pageRankIsNull(std::int64_t id)
+{
+    SQLite::Database db(
+        PAGERANK_DB_PATH.string(),
+        SQLite::OPEN_READONLY
+    );
+
+    SQLite::Statement query(
+        db,
         "SELECT pageRank FROM pages WHERE id = ?;"
     );
 
     query.bind(1, id);
 
     if (!query.executeStep())
-        return std::numeric_limits<double>::quiet_NaN();
+        return false;
 
-    return query.getColumn(0).getDouble();
+    return query.getColumn(0).isNull();
 }
 
-// Checks whether an edge exists in an adjacency list.
+//////////////////////////// GRAPH HELPERS ////////////////////////////
+
+std::size_t indexOf(
+    const link_graph& graph,
+    std::int64_t id)
+{
+    const auto it = std::find(
+        graph.ids.begin(),
+        graph.ids.end(),
+        id
+    );
+
+    if (it == graph.ids.end())
+        return graph.ids.size();
+
+    return static_cast<std::size_t>(
+        it - graph.ids.begin()
+    );
+}
+
 bool hasEdge(
     const link_graph& graph,
     std::int64_t sourceId,
     std::int64_t targetId)
 {
-    const auto sourceIt = std::find(
-        graph.ids.begin(),
-        graph.ids.end(),
-        sourceId
-    );
+    const std::size_t sourceIndex = indexOf(graph, sourceId);
+    const std::size_t targetIndex = indexOf(graph, targetId);
 
-    const auto targetIt = std::find(
-        graph.ids.begin(),
-        graph.ids.end(),
-        targetId
-    );
-
-    if (sourceIt == graph.ids.end() || targetIt == graph.ids.end())
+    if (
+        sourceIndex >= graph.ids.size() ||
+        targetIndex >= graph.ids.size()
+    )
         return false;
-
-    const std::size_t sourceIndex =
-        static_cast<std::size_t>(sourceIt - graph.ids.begin());
-
-    const unsigned int targetIndex =
-        static_cast<unsigned int>(targetIt - graph.ids.begin());
 
     const auto& outgoing = graph.adjacency[sourceIndex];
 
     return std::find(
         outgoing.begin(),
         outgoing.end(),
-        targetIndex
+        static_cast<unsigned int>(targetIndex)
     ) != outgoing.end();
 }
 
-// Counts all edges in the graph.
 std::size_t edgeCount(const link_graph& graph)
 {
     std::size_t count = 0;
@@ -160,8 +188,49 @@ std::size_t edgeCount(const link_graph& graph)
     return count;
 }
 
-// Creates an indexed_page exactly as the indexer would hand it
-// to saveIndexedPages().
+bool graphIsConsistent(const link_graph& graph)
+{
+    if (graph.ids.size() != graph.adjacency.size())
+        return false;
+
+    for (std::size_t source = 0; source < graph.adjacency.size(); ++source)
+    {
+        for (const unsigned int target : graph.adjacency[source])
+        {
+            if (target >= graph.ids.size())
+                return false;
+        }
+    }
+
+    return true;
+}
+
+//////////////////////////// TEST DATA ////////////////////////////
+
+const html_url PAGE_A{
+    "https://example.com/pagerank-a",
+    "<html><body>page a</body></html>",
+    "pagerank_hash_a"
+};
+
+const html_url PAGE_B{
+    "https://example.com/pagerank-b",
+    "<html><body>page b</body></html>",
+    "pagerank_hash_b"
+};
+
+const html_url PAGE_C{
+    "https://example.com/pagerank-c",
+    "<html><body>page c</body></html>",
+    "pagerank_hash_c"
+};
+
+const std::string PLACEHOLDER_A =
+    "https://example.com/pagerank-placeholder-a";
+
+const std::string PLACEHOLDER_B =
+    "https://example.com/pagerank-placeholder-b";
+
 indexed_page makeIndexed(
     std::int64_t id,
     const html_url& source)
@@ -178,83 +247,109 @@ indexed_page makeIndexed(
     return page;
 }
 
-/////////////////////// TEST GRAPH ///////////////////////////////
+/*
+    Creates the following graph:
 
-const html_url PAGE_A {
-    "https://example.com/pagerank-a",
-    "<html>page a</html>",
-    "pagerank_hash_a"
-};
+             +---------+
+             |         |
+             v         |
+       A ---------> B  |
+       |             \ |
+       |              \|
+       v               v
+      PH1             PH2
 
-const html_url PAGE_B {
-    "https://example.com/pagerank-b",
-    "<html>page b</html>",
-    "pagerank_hash_b"
-};
+       C
 
-const html_url PAGE_C {
-    "https://example.com/pagerank-c",
-    "<html>page c</html>",
-    "pagerank_hash_c"
-};
+    More precisely:
 
-const std::string PLACEHOLDER_A =
-    "https://example.com/pagerank-placeholder-a";
+       A -> A
+       A -> B
+       A -> PH1
+       B -> A
+       B -> PH2
 
-const std::string PLACEHOLDER_B =
-    "https://example.com/pagerank-placeholder-b";
+       C  -> nothing
+       PH1 -> nothing
+       PH2 -> nothing
 
-// Creates this graph:
-//
-//       A -----> B
-//       ^        |
-//       |        |
-//       +--------+
-//
-//       A -----> A       (self-link)
-//       A -----> PH1     (uncrawled placeholder)
-//       B -----> PH2     (uncrawled placeholder)
-//
-//       C                 (no outgoing links)
-//
-// All five URLs must be graph nodes.
-// Only A, B and C are indexed pages.
+    All five URLs are frontier nodes.
+
+    Only A, B and C are indexed pages.
+    PH1 and PH2 are placeholders.
+
+    This deliberately tests whether PageRank includes
+    frontier nodes that do not yet have a pages row.
+*/
 bool seedGraph(database& db)
 {
-    const std::vector<html_url> pages {
+    const std::vector<html_url> pages{
         PAGE_A,
         PAGE_B,
         PAGE_C
     };
 
-    const std::vector<page_links> links {
-        { PAGE_A.url, {
+    const std::vector<page_links> links{
+        {
             PAGE_A.url,
+            {
+                PAGE_A.url,
+                PAGE_B.url,
+                PLACEHOLDER_A
+            }
+        },
+        {
             PAGE_B.url,
-            PLACEHOLDER_A
-        }},
-        { PAGE_B.url, {
-            PAGE_A.url,
-            PLACEHOLDER_B
-        }},
-        { PAGE_C.url, {} }
+            {
+                PAGE_A.url,
+                PLACEHOLDER_B
+            }
+        },
+        {
+            PAGE_C.url,
+            {}
+        }
     };
 
     if (!db.saveCrawledPages(pages, links))
         return false;
 
-    // Simulate the indexer saving the three crawled pages.
-    // The two placeholder URLs deliberately remain unindexed.
-    const std::vector<indexed_page> indexedPages {
-        makeIndexed(getFrontierId(PAGE_A.url), PAGE_A),
-        makeIndexed(getFrontierId(PAGE_B.url), PAGE_B),
-        makeIndexed(getFrontierId(PAGE_C.url), PAGE_C)
+    const std::int64_t idA = getFrontierId(PAGE_A.url);
+    const std::int64_t idB = getFrontierId(PAGE_B.url);
+    const std::int64_t idC = getFrontierId(PAGE_C.url);
+
+    if (idA <= 0 || idB <= 0 || idC <= 0)
+        return false;
+
+    const std::vector<indexed_page> indexedPages{
+        makeIndexed(idA, PAGE_A),
+        makeIndexed(idB, PAGE_B),
+        makeIndexed(idC, PAGE_C)
     };
 
     return db.saveIndexedPages(indexedPages, {});
 }
 
-//////////////////////////// MAIN ////////////////////////////////
+//////////////////////////// ASSERTION HELPERS ////////////////////////////
+
+bool approximatelyEqual(
+    double actual,
+    double expected,
+    double epsilon = RANK_EPSILON)
+{
+    return
+        std::isfinite(actual) &&
+        std::abs(actual - expected) <= epsilon;
+}
+
+bool allPageRanksAreNull()
+{
+    return scalar(
+        "SELECT COUNT(*) FROM pages WHERE pageRank IS NOT NULL;"
+    ) == 0;
+}
+
+//////////////////////////// MAIN ////////////////////////////
 
 int main()
 {
@@ -268,10 +363,9 @@ int main()
     int failed = 0;
 
     // ============================================================
-    // getLinkGraph
+    // getLinkGraph()
     // ============================================================
 
-    // An empty database should produce an empty graph successfully.
     tests.push_back({
         "getLinkGraph: empty database returns an empty graph",
         [&]()
@@ -294,10 +388,8 @@ int main()
         }
     });
 
-
-    // All frontier URLs must be represented, including placeholders.
     tests.push_back({
-        "getLinkGraph: includes every frontier URL, including placeholders",
+        "getLinkGraph: includes all frontier nodes, including placeholders",
         [&]()
         {
             removeDbFiles(PAGERANK_DB_PATH);
@@ -315,63 +407,48 @@ int main()
             if (!db.getLinkGraph(graph))
                 return false;
 
-            const std::int64_t idA = getFrontierId(PAGE_A.url);
-            const std::int64_t idB = getFrontierId(PAGE_B.url);
-            const std::int64_t idC = getFrontierId(PAGE_C.url);
-            const std::int64_t idPH1 = getFrontierId(PLACEHOLDER_A);
-            const std::int64_t idPH2 = getFrontierId(PLACEHOLDER_B);
-
-            if (
-                idA <= 0 ||
-                idB <= 0 ||
-                idC <= 0 ||
-                idPH1 <= 0 ||
-                idPH2 <= 0
-            )
+            if (!graphIsConsistent(graph))
                 return false;
 
-            if (
-                graph.ids.size() != 5 ||
-                graph.adjacency.size() != 5
-            )
+            if (graph.ids.size() != 5)
                 return false;
 
-            // The IDs must be unique.
-            std::vector<std::int64_t> uniqueIds = graph.ids;
-
-            std::sort(uniqueIds.begin(), uniqueIds.end());
-
-            if (
-                std::adjacent_find(
-                    uniqueIds.begin(),
-                    uniqueIds.end()
-                ) != uniqueIds.end()
-            )
+            if (graph.adjacency.size() != 5)
                 return false;
 
-            // Every frontier ID must be present.
-            for (const std::int64_t id : {
-                    idA, idB, idC, idPH1, idPH2
-                })
+            const std::vector<std::int64_t> expectedIds{
+                getFrontierId(PAGE_A.url),
+                getFrontierId(PAGE_B.url),
+                getFrontierId(PAGE_C.url),
+                getFrontierId(PLACEHOLDER_A),
+                getFrontierId(PLACEHOLDER_B)
+            };
+
+            for (const std::int64_t id : expectedIds)
             {
-                if (
-                    std::find(
-                        graph.ids.begin(),
-                        graph.ids.end(),
-                        id
-                    ) == graph.ids.end()
-                )
+                if (id <= 0)
+                    return false;
+
+                if (indexOf(graph, id) >= graph.ids.size())
                     return false;
             }
 
-            return true;
+            // IDs are expected to be ordered by database ID.
+            if (!std::is_sorted(graph.ids.begin(), graph.ids.end()))
+                return false;
+
+            // IDs must be unique.
+            const auto duplicate = std::adjacent_find(
+                graph.ids.begin(),
+                graph.ids.end()
+            );
+
+            return duplicate == graph.ids.end();
         }
     });
 
-
-    // The graph must preserve the actual source -> target relationships.
     tests.push_back({
-        "getLinkGraph: preserves edges and correct ID-to-index mapping",
+        "getLinkGraph: correctly maps every edge to graph indexes",
         [&]()
         {
             removeDbFiles(PAGERANK_DB_PATH);
@@ -389,11 +466,11 @@ int main()
             if (!db.getLinkGraph(graph))
                 return false;
 
-            const std::int64_t idA = getFrontierId(PAGE_A.url);
-            const std::int64_t idB = getFrontierId(PAGE_B.url);
-            const std::int64_t idC = getFrontierId(PAGE_C.url);
-            const std::int64_t idPH1 = getFrontierId(PLACEHOLDER_A);
-            const std::int64_t idPH2 = getFrontierId(PLACEHOLDER_B);
+            const auto idA = getFrontierId(PAGE_A.url);
+            const auto idB = getFrontierId(PAGE_B.url);
+            const auto idC = getFrontierId(PAGE_C.url);
+            const auto idPH1 = getFrontierId(PLACEHOLDER_A);
+            const auto idPH2 = getFrontierId(PLACEHOLDER_B);
 
             // A -> A, B, PH1
             if (!hasEdge(graph, idA, idA))
@@ -412,43 +489,22 @@ int main()
             if (!hasEdge(graph, idB, idPH2))
                 return false;
 
-            // C and both placeholders have no outgoing edges.
-            const auto indexOf = [&](std::int64_t id) -> std::size_t
-            {
-                const auto it = std::find(
-                    graph.ids.begin(),
-                    graph.ids.end(),
-                    id
-                );
-
-                return static_cast<std::size_t>(
-                    it - graph.ids.begin()
-                );
-            };
-
-            if (!graph.adjacency[indexOf(idC)].empty())
+            // C, PH1 and PH2 have no outgoing edges.
+            if (!graph.adjacency[indexOf(graph, idC)].empty())
                 return false;
 
-            if (!graph.adjacency[indexOf(idPH1)].empty())
+            if (!graph.adjacency[indexOf(graph, idPH1)].empty())
                 return false;
 
-            if (!graph.adjacency[indexOf(idPH2)].empty())
+            if (!graph.adjacency[indexOf(graph, idPH2)].empty())
                 return false;
 
-            // A has 3 edges and B has 2 edges.
             return edgeCount(graph) == 5;
         }
     });
 
-
-    // ============================================================
-    // savePageRanks
-    // ============================================================
-
-    // Saving ranks for all graph nodes must update indexed pages.
-    // Placeholder IDs are valid inputs, but have no matching pages row.
     tests.push_back({
-        "savePageRanks: saves indexed page ranks and ignores placeholders",
+        "getLinkGraph: repeated calls replace rather than append graph data",
         [&]()
         {
             removeDbFiles(PAGERANK_DB_PATH);
@@ -461,36 +517,143 @@ int main()
             if (!seedGraph(db))
                 return false;
 
-            const std::vector<std::int64_t> ids {
+            link_graph graph;
+
+            if (!db.getLinkGraph(graph))
+                return false;
+
+            const auto firstIds = graph.ids;
+            const auto firstEdges = edgeCount(graph);
+
+            if (!db.getLinkGraph(graph))
+                return false;
+
+            return
+                graph.ids == firstIds &&
+                edgeCount(graph) == firstEdges &&
+                graph.ids.size() == 5 &&
+                firstEdges == 5;
+        }
+    });
+
+    // ============================================================
+    // savePageRanks()
+    // ============================================================
+
+    tests.push_back({
+        "savePageRanks: stores ranks for indexed pages",
+        [&]()
+        {
+            removeDbFiles(PAGERANK_DB_PATH);
+
+            database db(
+                PAGERANK_DB_PATH.string(),
+                SCHEMA_PATH.string()
+            );
+
+            if (!seedGraph(db))
+                return false;
+
+            const std::vector<std::int64_t> ids{
                 getFrontierId(PAGE_A.url),
                 getFrontierId(PAGE_B.url),
-                getFrontierId(PAGE_C.url),
-                getFrontierId(PLACEHOLDER_A),
-                getFrontierId(PLACEHOLDER_B)
+                getFrontierId(PAGE_C.url)
             };
 
-            const std::vector<double> ranks {
+            const std::vector<double> ranks{
+                0.50,
                 0.30,
-                0.25,
-                0.20,
-                0.15,
-                0.10
+                0.20
             };
 
             if (!db.savePageRanks(ids, ranks))
                 return false;
 
             return
-                std::abs(getPageRank(ids[0]) - 0.30) < 1e-10 &&
-                std::abs(getPageRank(ids[1]) - 0.25) < 1e-10 &&
-                std::abs(getPageRank(ids[2]) - 0.20) < 1e-10 &&
-                scalar("SELECT COUNT(*) FROM pages WHERE pageRank IS NOT NULL;") == 3 &&
+                approximatelyEqual(getPageRank(ids[0]), 0.50, 1e-10) &&
+                approximatelyEqual(getPageRank(ids[1]), 0.30, 1e-10) &&
+                approximatelyEqual(getPageRank(ids[2]), 0.20, 1e-10) &&
+                scalar(
+                    "SELECT COUNT(*) FROM pages WHERE pageRank IS NOT NULL;"
+                ) == 3;
+        }
+    });
+
+    tests.push_back({
+        "savePageRanks: accepts placeholder IDs without creating pages rows",
+        [&]()
+        {
+            removeDbFiles(PAGERANK_DB_PATH);
+
+            database db(
+                PAGERANK_DB_PATH.string(),
+                SCHEMA_PATH.string()
+            );
+
+            if (!seedGraph(db))
+                return false;
+
+            const std::vector<std::int64_t> ids{
+                getFrontierId(PAGE_A.url),
+                getFrontierId(PAGE_B.url),
+                getFrontierId(PLACEHOLDER_A),
+                getFrontierId(PLACEHOLDER_B)
+            };
+
+            const std::vector<double> ranks{
+                0.40,
+                0.30,
+                0.20,
+                0.10
+            };
+
+            if (!db.savePageRanks(ids, ranks))
+                return false;
+
+            // Only A and B have pages rows in this batch.
+            return
+                approximatelyEqual(getPageRank(ids[0]), 0.40, 1e-10) &&
+                approximatelyEqual(getPageRank(ids[1]), 0.30, 1e-10) &&
+                scalar(
+                    "SELECT COUNT(*) FROM pages WHERE pageRank IS NOT NULL;"
+                ) == 2 &&
                 scalar("SELECT COUNT(*) FROM frontier;") == 5;
         }
     });
 
+    tests.push_back({
+        "savePageRanks: updates previously stored ranks",
+        [&]()
+        {
+            removeDbFiles(PAGERANK_DB_PATH);
 
-    // Invalid input must not partially save ranks.
+            database db(
+                PAGERANK_DB_PATH.string(),
+                SCHEMA_PATH.string()
+            );
+
+            if (!seedGraph(db))
+                return false;
+
+            const std::int64_t idA = getFrontierId(PAGE_A.url);
+
+            if (!db.savePageRanks({idA}, {0.25}))
+                return false;
+
+            if (!approximatelyEqual(getPageRank(idA), 0.25, 1e-10))
+                return false;
+
+            if (!db.savePageRanks({idA}, {0.75}))
+                return false;
+
+            return approximatelyEqual(
+                getPageRank(idA),
+                0.75,
+                1e-10
+            );
+        }
+    });
+
     tests.push_back({
         "savePageRanks: rejects mismatched vector sizes",
         [&]()
@@ -505,27 +668,129 @@ int main()
             if (!seedGraph(db))
                 return false;
 
-            const std::vector<std::int64_t> ids {
+            const std::vector<std::int64_t> ids{
                 getFrontierId(PAGE_A.url),
                 getFrontierId(PAGE_B.url)
             };
 
-            const std::vector<double> ranks {
+            const std::vector<double> ranks{
                 0.5
             };
 
             if (db.savePageRanks(ids, ranks))
                 return false;
 
-            return
-                scalar("SELECT COUNT(*) FROM pages WHERE pageRank IS NOT NULL;") == 0;
+            return allPageRanksAreNull();
         }
     });
 
-
-    // An empty batch is a valid no-op.
     tests.push_back({
-        "savePageRanks: empty input succeeds without changing anything",
+        "savePageRanks: rejects duplicate IDs",
+        [&]()
+        {
+            removeDbFiles(PAGERANK_DB_PATH);
+
+            database db(
+                PAGERANK_DB_PATH.string(),
+                SCHEMA_PATH.string()
+            );
+
+            if (!seedGraph(db))
+                return false;
+
+            const std::int64_t idA = getFrontierId(PAGE_A.url);
+
+            if (db.savePageRanks(
+                    {idA, idA},
+                    {0.25, 0.75}
+                ))
+                return false;
+
+            return allPageRanksAreNull();
+        }
+    });
+
+    tests.push_back({
+        "savePageRanks: rejects invalid database IDs",
+        [&]()
+        {
+            removeDbFiles(PAGERANK_DB_PATH);
+
+            database db(
+                PAGERANK_DB_PATH.string(),
+                SCHEMA_PATH.string()
+            );
+
+            if (!seedGraph(db))
+                return false;
+
+            if (db.savePageRanks({0}, {0.5}))
+                return false;
+
+            if (db.savePageRanks({-1}, {0.5}))
+                return false;
+
+            return allPageRanksAreNull();
+        }
+    });
+
+    tests.push_back({
+        "savePageRanks: rejects negative ranks",
+        [&]()
+        {
+            removeDbFiles(PAGERANK_DB_PATH);
+
+            database db(
+                PAGERANK_DB_PATH.string(),
+                SCHEMA_PATH.string()
+            );
+
+            if (!seedGraph(db))
+                return false;
+
+            const std::int64_t idA = getFrontierId(PAGE_A.url);
+
+            if (db.savePageRanks({idA}, {-0.5}))
+                return false;
+
+            return allPageRanksAreNull();
+        }
+    });
+
+    tests.push_back({
+        "savePageRanks: rejects NaN and infinite ranks",
+        [&]()
+        {
+            removeDbFiles(PAGERANK_DB_PATH);
+
+            database db(
+                PAGERANK_DB_PATH.string(),
+                SCHEMA_PATH.string()
+            );
+
+            if (!seedGraph(db))
+                return false;
+
+            const std::int64_t idA = getFrontierId(PAGE_A.url);
+
+            const double nan =
+                std::numeric_limits<double>::quiet_NaN();
+
+            const double infinity =
+                std::numeric_limits<double>::infinity();
+
+            if (db.savePageRanks({idA}, {nan}))
+                return false;
+
+            if (db.savePageRanks({idA}, {infinity}))
+                return false;
+
+            return allPageRanksAreNull();
+        }
+    });
+
+    tests.push_back({
+        "savePageRanks: empty input is a successful no-op",
         [&]()
         {
             removeDbFiles(PAGERANK_DB_PATH);
@@ -541,51 +806,44 @@ int main()
             if (!db.savePageRanks({}, {}))
                 return false;
 
-            return
-                scalar("SELECT COUNT(*) FROM pages WHERE pageRank IS NOT NULL;") == 0;
+            return allPageRanksAreNull();
         }
     });
 
-
     // ============================================================
-    // computePageRank
+    // computePageRank()
     // ============================================================
 
     tests.push_back({
-        "computePageRank: empty graph returns an empty result",
+        "computePageRank: empty graph returns an empty vector",
         [&]()
         {
             pageRanker ranker(0.15, 125, 1e-6);
 
             const std::vector<std::vector<unsigned int>> graph;
 
-            const std::vector<double> ranks =
-                ranker.computePageRank(graph);
+            const auto ranks = ranker.computePageRank(graph);
 
             return ranks.empty();
         }
     });
 
-
-    // Test a graph with a cycle and dangling nodes.
-    // Every node should receive a finite rank, and the total should be 1.
     tests.push_back({
-        "computePageRank: handles cycles and dangling nodes",
+        "computePageRank: returns finite nonnegative ranks summing to one",
         [&]()
         {
             pageRanker ranker(0.15, 125, 1e-6);
 
-            const std::vector<std::vector<unsigned int>> graph {
-                {1},       // 0 -> 1
-                {0, 2},    // 1 -> 0, 2
-                {},        // 2 is dangling
-                {2}        // 3 -> 2
+            const std::vector<std::vector<unsigned int>> graph{
+                {1},
+                {0, 2},
+                {},
+                {2}
             };
 
-            const std::vector<double> ranks =
-                ranker.computePageRank(graph);
+            const auto ranks = ranker.computePageRank(graph);
 
-            if (ranks.size() != 4)
+            if (ranks.size() != graph.size())
                 return false;
 
             double sum = 0.0;
@@ -598,35 +856,62 @@ int main()
                 sum += rank;
             }
 
-            return
-                std::abs(sum - 1.0) < 1e-6;
+            return std::abs(sum - 1.0) < 1e-6;
         }
     });
 
-
-    // ============================================================
-    // pageRanker::updateRanks
-    // ============================================================
-
-    // This is the complete integration test:
-    //
-    // 1. Create frontier rows and page_links.
-    // 2. Create indexed pages for A, B and C.
-    // 3. Leave PH1 and PH2 as placeholders.
-    // 4. Let pageRanker load the complete graph.
-    // 5. Calculate PageRank across all five nodes.
-    // 6. Save the results into pages.pageRank.
-    //
-    // The expected values are calculated independently using the
-    // math-only pageRanker constructor.
     tests.push_back({
-        "updateRanks: calculates ranks using all frontier nodes and saves indexed pages",
+        "computePageRank: matches known result for a small graph",
+        [&]()
+        {
+            pageRanker ranker(0.15, 125, 1e-6);
+
+            /*
+                Graph:
+
+                    0 ---> 1
+                    |      |
+                    v      v
+                    2 <----+
+
+                    2 is dangling.
+
+                Expected values for alpha=0.15:
+
+                    node 0: 0.19757959
+                    node 1: 0.28155111
+                    node 2: 0.52086930
+            */
+
+            const std::vector<std::vector<unsigned int>> graph{
+                {1, 2},
+                {2},
+                {}
+            };
+
+            const auto ranks = ranker.computePageRank(graph);
+
+            if (ranks.size() != 3)
+                return false;
+
+            return
+                approximatelyEqual(ranks[0], 0.19757959) &&
+                approximatelyEqual(ranks[1], 0.28155111) &&
+                approximatelyEqual(ranks[2], 0.52086930);
+        }
+    });
+
+    // ============================================================
+    // FULL PIPELINE: DATABASE -> GRAPH -> PAGERANK -> DATABASE
+    // ============================================================
+
+    tests.push_back({
+        "pipeline: calculates and stores correct ranks for the complete graph",
         [&]()
         {
             removeDbFiles(PAGERANK_DB_PATH);
 
-            // Seed the database and close this connection before the
-            // pageRanker opens its own database connection.
+            // First, populate the database.
             {
                 database db(
                     PAGERANK_DB_PATH.string(),
@@ -637,8 +922,127 @@ int main()
                     return false;
             }
 
-            // First load the graph and calculate the expected values.
-            link_graph graph;
+            const std::int64_t idA = getFrontierId(PAGE_A.url);
+            const std::int64_t idB = getFrontierId(PAGE_B.url);
+            const std::int64_t idC = getFrontierId(PAGE_C.url);
+            const std::int64_t idPH1 = getFrontierId(PLACEHOLDER_A);
+            const std::int64_t idPH2 = getFrontierId(PLACEHOLDER_B);
+
+            if (
+                idA <= 0 ||
+                idB <= 0 ||
+                idC <= 0 ||
+                idPH1 <= 0 ||
+                idPH2 <= 0
+            )
+                return false;
+
+            // Confirm that only A, B and C are indexed.
+            if (scalar("SELECT COUNT(*) FROM pages;") != 3)
+                return false;
+
+            if (scalar("SELECT COUNT(*) FROM frontier;") != 5)
+                return false;
+
+            if (!allPageRanksAreNull())
+                return false;
+
+            /*
+                Expected PageRank values for this exact five-node graph.
+
+                Nodes:
+                    A, B, C, PH1, PH2
+
+                Edges:
+                    A -> A
+                    A -> B
+                    A -> PH1
+                    B -> A
+                    B -> PH2
+
+                Dangling nodes:
+                    C, PH1, PH2
+
+                alpha = 0.15
+                maxIterations = 125
+                tolerance = 1e-6
+
+                These are fixed expected values, not values generated
+                by calling computePageRank() inside this test.
+            */
+
+            constexpr double EXPECTED_A   = 0.28259790;
+            constexpr double EXPECTED_B   = 0.19831435;
+            constexpr double EXPECTED_C   = 0.11824493;
+            constexpr double EXPECTED_PH1 = 0.19831435;
+            constexpr double EXPECTED_PH2 = 0.20252848;
+
+            const double expectedTotal =
+                EXPECTED_A +
+                EXPECTED_B +
+                EXPECTED_C +
+                EXPECTED_PH1 +
+                EXPECTED_PH2;
+
+            if (std::abs(expectedTotal - 1.0) > 1e-6)
+                return false;
+
+            // Create the PageRanker with its own database connection.
+            pageRanker ranker(
+                PAGERANK_DB_PATH.string(),
+                SCHEMA_PATH.string()
+            );
+
+            // Run exactly one database -> calculate -> save cycle.
+            if (!ranker.updateRanks())
+                return false;
+
+            // Verify the stored ranks against independently fixed values.
+            if (!approximatelyEqual(getPageRank(idA), EXPECTED_A))
+                return false;
+
+            if (!approximatelyEqual(getPageRank(idB), EXPECTED_B))
+                return false;
+
+            if (!approximatelyEqual(getPageRank(idC), EXPECTED_C))
+                return false;
+
+            // Placeholders participate in the calculation but do not
+            // have a pages row, so there is nowhere to store their ranks.
+            if (!pageRankIsNull(idPH1) && std::isfinite(getPageRank(idPH1)))
+                return false;
+
+            if (!pageRankIsNull(idPH2) && std::isfinite(getPageRank(idPH2)))
+                return false;
+
+            // The pipeline must not create pages rows for placeholders.
+            if (scalar("SELECT COUNT(*) FROM pages;") != 3)
+                return false;
+
+            // All three indexed pages must now have a stored rank.
+            if (
+                scalar(
+                    "SELECT COUNT(*) FROM pages WHERE pageRank IS NOT NULL;"
+                ) != 3
+            )
+                return false;
+
+            // The frontier and link graph must remain unchanged.
+            if (scalar("SELECT COUNT(*) FROM frontier;") != 5)
+                return false;
+
+            if (scalar("SELECT COUNT(*) FROM page_links;") != 5)
+                return false;
+
+            return true;
+        }
+    });
+
+    tests.push_back({
+        "pipeline: a second update overwrites old PageRank values",
+        [&]()
+        {
+            removeDbFiles(PAGERANK_DB_PATH);
 
             {
                 database db(
@@ -646,22 +1050,21 @@ int main()
                     SCHEMA_PATH.string()
                 );
 
-                if (!db.getLinkGraph(graph))
+                if (!seedGraph(db))
+                    return false;
+
+                const std::int64_t idA = getFrontierId(PAGE_A.url);
+                const std::int64_t idB = getFrontierId(PAGE_B.url);
+                const std::int64_t idC = getFrontierId(PAGE_C.url);
+
+                // Put deliberately incorrect values in the database.
+                if (!db.savePageRanks(
+                        {idA, idB, idC},
+                        {0.90, 0.05, 0.05}
+                    ))
                     return false;
             }
 
-            if (graph.ids.size() != 5)
-                return false;
-
-            pageRanker mathRanker(0.15, 125, 1e-6);
-
-            const std::vector<double> expectedRanks =
-                mathRanker.computePageRank(graph.adjacency);
-
-            if (expectedRanks.size() != graph.ids.size())
-                return false;
-
-            // Now run the actual database-integrated PageRanker.
             pageRanker ranker(
                 PAGERANK_DB_PATH.string(),
                 SCHEMA_PATH.string()
@@ -670,60 +1073,19 @@ int main()
             if (!ranker.updateRanks())
                 return false;
 
-            // Only the three indexed pages have a row in pages.
-            // Their stored ranks must match the full five-node calculation.
-            for (std::size_t i = 0; i < graph.ids.size(); ++i)
-            {
-                const std::int64_t id = graph.ids[i];
-
-                const bool isIndexed =
-                    id == getFrontierId(PAGE_A.url) ||
-                    id == getFrontierId(PAGE_B.url) ||
-                    id == getFrontierId(PAGE_C.url);
-
-                if (!isIndexed)
-                    continue;
-
-                const double storedRank = getPageRank(id);
-
-                if (!std::isfinite(storedRank))
-                    return false;
-
-                if (std::abs(storedRank - expectedRanks[i]) > 1e-10)
-                    return false;
-            }
-
-            // Exactly A, B and C should have stored ranks.
-            if (
-                scalar(
-                    "SELECT COUNT(*) FROM pages WHERE pageRank IS NOT NULL;"
-                ) != 3
-            )
-                return false;
-
-            // Placeholder URLs must still exist in frontier.
-            // They participate in the graph but have no pages rows.
-            if (
-                scalar(
-                    "SELECT COUNT(*) FROM frontier "
-                    "WHERE url IN ("
-                    "'https://example.com/pagerank-placeholder-a', "
-                    "'https://example.com/pagerank-placeholder-b'"
-                    ");"
-                ) != 2
-            )
-                return false;
+            const std::int64_t idA = getFrontierId(PAGE_A.url);
+            const std::int64_t idB = getFrontierId(PAGE_B.url);
+            const std::int64_t idC = getFrontierId(PAGE_C.url);
 
             return
-                scalar("SELECT COUNT(*) FROM pages;") == 3 &&
-                scalar("SELECT COUNT(*) FROM frontier;") == 5;
+                approximatelyEqual(getPageRank(idA), 0.28259790) &&
+                approximatelyEqual(getPageRank(idB), 0.19831435) &&
+                approximatelyEqual(getPageRank(idC), 0.11824493);
         }
     });
 
-
-    // An empty frontier should be a successful no-op for updateRanks.
     tests.push_back({
-        "updateRanks: empty database succeeds without doing work",
+        "pipeline: empty database is handled successfully",
         [&]()
         {
             removeDbFiles(PAGERANK_DB_PATH);
@@ -741,7 +1103,6 @@ int main()
                 scalar("SELECT COUNT(*) FROM pages;") == 0;
         }
     });
-
 
     // ============================================================
     // RUN TESTS
@@ -773,12 +1134,11 @@ int main()
         }
     }
 
-
     // ============================================================
     // SUMMARY
     // ============================================================
 
-    std::cout << "\n========== TEST SUMMARY ==========\n";
+    std::cout << "\n========== PAGERANK TEST SUMMARY ==========\n";
     std::cout << "Passed: " << passed << '\n';
     std::cout << "Failed: " << failed << '\n';
     std::cout << "Total:  " << passed + failed << '\n';

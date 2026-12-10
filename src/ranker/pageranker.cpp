@@ -1,8 +1,23 @@
 #include<vector>
+#include <thread>
+#include <iostream>
 #include "pageranker.hpp"
 
 pageRanker::pageRanker(double alpha, unsigned int maxIterations, double tolerance)
     : alpha(alpha), maxIterations(maxIterations), tolerance(tolerance) {}
+
+    pageRanker::pageRanker(
+    const std::string& dbPath,
+    const std::string& schemaPath,
+    double alpha,
+    unsigned int maxIterations,
+    double tolerance
+)
+    : _db(dbPath, schemaPath),
+      alpha(alpha),
+      maxIterations(maxIterations),
+      tolerance(tolerance)
+{}
 
 
 std::vector<double> pageRanker::computePageRank(const std::vector<std::vector<unsigned int>>& adjacencyList) 
@@ -80,3 +95,46 @@ std::vector<double> pageRanker::computePageRank(const std::vector<std::vector<un
     return pageRank;
 }      
 
+void pageRanker::run(std::chrono::seconds timeout)
+{
+    while (true)
+    {
+        if (!updateRanks())
+            std::cerr << "PageRanker: Update failed, retrying later\n";
+
+        std::this_thread::sleep_for(timeout);
+    }
+}
+bool pageRanker::updateRanks()
+{
+    link_graph graph;
+
+    // 1. Retrieve the graph.
+    if (!_db.getLinkGraph(graph))
+    {
+        std::cerr << "PageRanker: Failed to retrieve link graph\n";
+        return false;
+    }
+
+    // Nothing to calculate.
+    if (graph.ids.empty())
+        return true;
+
+    // 2. Calculate PageRank.
+    std::vector<double> ranks = computePageRank(graph.adjacency);
+
+    if (ranks.size() != graph.ids.size())
+    {
+        std::cerr << "PageRanker: Graph and rank vector sizes differ\n";
+        return false;
+    }
+
+    // 3. Save the calculated ranks.
+    if (!_db.savePageRanks(graph.ids, ranks))
+    {
+        std::cerr << "PageRanker: Failed to save PageRanks\n";
+        return false;
+    }
+
+    return true;
+}
