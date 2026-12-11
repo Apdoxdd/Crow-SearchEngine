@@ -8,6 +8,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(BUILD_TESTS "Build project tests" ON)
 
+include_directories(${CMAKE_SOURCE_DIR}/src/ranker)
+
 if(MSVC)
   add_compile_options(/utf-8)
 endif()

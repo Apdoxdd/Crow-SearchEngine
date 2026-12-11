@@ -32,21 +32,24 @@ const std::set<std::string>& defaultSeedUrls()
         "https://www.imdb.com/list/ls006131498",
         "https://www.discovermagazine.com/planet-earth/20-of-the-most-adorable-animals-to-help-make-anyones-day",
         "https://www.nick.com/shows/dora-the-explorer",
-        "https://www.commonsensemedia.org/tv-reviews/dora-the-explorer",
+        "https://www.aun.edu.eg/engineering/index.php/hisham-abdel-ghaffar-aboulenien-mohammed",
         "https://www.imdb.com/title/tt7547410/",
         "https://www.rottentomatoes.com/browse/movies_at_home/genres:kids_and_family",
         "https://www.netflix.com/browse/genre/783",
         "https://www.directv.com/insider/top-cartoons-for-kids/",
         "https://www.disneyplus.com/browse/kids",
         "https://www.vudu.com/content/movies/kids-family",
-        "https://www.youtube.com/@NickJr",
         "https://github.com/LoayAhmed304/search-engine",
         "https://github.com",
         "https://medium.com",
         "https://www.bbc.com/news",
+        "https://www.aun.edu.eg/engineering/index.php/faculty/staff",
         "https://www.theverge.com",
         "https://leetcode.com/problemset",
-        "https://www.reddit.com/r/learnprogramming"
+        "https://man7.org/linux/man-pages/",
+        "https://what-if.xkcd.com/",
+        "https://www.reddit.com/r/learnprogramming",
+        "https://plato.stanford.edu/contents.html"
     };
 
     return urls;

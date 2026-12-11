@@ -21,6 +21,27 @@
 
 namespace 
 {
+		// "0,4,9" -> {0, 4, 9}
+	void splitInts(const std::string& text, std::vector<unsigned int>& out)
+	{
+		out.clear();
+		const char* p = text.data();
+		const char* end = p + text.size();
+
+		while (p < end)
+		{
+			unsigned int value = 0;
+			const auto result = std::from_chars(p, end, value);
+			if (result.ec != std::errc())
+				break;
+
+			out.push_back(value);
+			p = result.ptr;
+			if (p < end && *p == ',')
+				++p;
+		}
+	}
+
 	// read a blob column byte by byte and skip null blobs -> turn into string 
 	std::string blobToString(const SQLite::Column& column)
 	{
@@ -1151,4 +1172,120 @@ bool database::savePageRanks(
 
         return false;
     }
+}
+
+
+
+bool database::getDocumentMeta(
+		std::vector<DocumentMeta>& docs,
+		std::unordered_map<std::int64_t, unsigned int>& idToDoc)
+{
+	docs.clear();
+	idToDoc.clear();
+
+	try
+	{
+		SQLite::Statement query(
+				_db,
+				"SELECT id, url, title, l2_norm, pageRank "
+				"FROM pages ORDER BY id;"
+				);
+
+		while (query.executeStep())
+		{
+			DocumentMeta doc;
+			doc.doc_id    = static_cast<unsigned int>(docs.size());
+			doc.url       = query.getColumn(1).getString();
+			doc.title     = query.getColumn(2).getString();
+			doc.l2_norm   = query.getColumn(3).isNull() ? 0.0 : query.getColumn(3).getDouble();
+			doc.page_rank = query.getColumn(4).isNull() ? 0.0 : query.getColumn(4).getDouble();
+
+			idToDoc.emplace(query.getColumn(0).getInt64(), doc.doc_id);
+			docs.push_back(std::move(doc));
+		}
+		return true;
+	}
+	catch (const SQLite::Exception& e)
+	{
+		docs.clear();
+		idToDoc.clear();
+		std::cerr << "getDocumentMeta SQLite error " << e.getErrorCode()
+		          << " (extended " << e.getExtendedErrorCode() << "): "
+		          << e.what() << '\n';
+		return false;
+	}
+	catch (const std::exception& e)
+	{
+		docs.clear();
+		idToDoc.clear();
+		std::cerr << "getDocumentMeta failed: " << e.what() << '\n';
+		return false;
+	}
+}
+
+bool database::getPostingLists(
+		const std::vector<std::string>& terms,
+		const std::unordered_map<std::int64_t, unsigned int>& idToDoc,
+		std::vector<PostingList>& lists)
+{
+	lists.clear();
+
+	try
+	{
+		SQLite::Statement query(
+				_db,
+				"SELECT p.page_id, p.weight, p.word_positions "
+				"FROM tokens t JOIN postings p ON p.token_id = t.id "
+				"WHERE t.term = ?;"
+				);
+
+		std::unordered_set<std::string> seen;   // duplicate query terms count once
+
+		for (const auto& term : terms)
+		{
+			if (term.empty() || !seen.insert(term).second)
+				continue;
+
+			PostingList list;
+			list.term = term;
+
+			query.bind(1, term);
+
+			while (query.executeStep())
+			{
+				// a page written after docs were loaded is not in the map: skip it,
+				// the ranker indexes documentMeta by doc_id and would read out of bounds
+				const auto it = idToDoc.find(query.getColumn(0).getInt64());
+				if (it == idToDoc.end())
+					continue;
+
+				Posting posting;
+				posting.doc_id = it->second;
+				posting.weight = query.getColumn(1).getDouble();
+				splitInts(query.getColumn(2).getString(), posting.positions);
+
+				list.postings.push_back(std::move(posting));
+			}
+			query.reset();
+
+			// a term that is not indexed gets no list
+			if (!list.postings.empty())
+				lists.push_back(std::move(list));
+		}
+		return true;
+	}
+	catch (const SQLite::Exception& e)
+	{
+		lists.clear();
+		std::cerr << "getPostingLists SQLite error " << e.getErrorCode()
+		          << " (extended " << e.getExtendedErrorCode() << "): "
+		          << e.what() << '\n';
+		return false;
+	}
+	catch (const std::exception& e)
+	{
+		lists.clear();
+		std::cerr << "getPostingLists failed: " << e.what() << '\n';
+		return false;
+	}
 }

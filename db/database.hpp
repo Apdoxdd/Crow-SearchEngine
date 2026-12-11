@@ -4,6 +4,8 @@
 #include <string>
 #include <cstdint>
 #include <vector>
+#include "ranker.hpp"
+#include <unordered_map>
 
 enum class db_mode
 {
@@ -132,4 +134,20 @@ public:
         	const std::vector<std::int64_t>& ids,
         	const std::vector<double>& ranks
     	);
+
+    	// QUERY ENGINE OPERATIONS
+    	// doc_id = position in 'docs'; idToDoc maps pages.id -> doc_id
+    	bool getDocumentMeta(
+            std::vector<DocumentMeta>& docs,
+            std::unordered_map<std::int64_t, unsigned int>& idToDoc
+            );
+
+    	// one PostingList per distinct term that exists in the index
+    	bool getPostingLists(
+            const std::vector<std::string>& terms,
+            const std::unordered_map<std::int64_t, unsigned int>& idToDoc,
+            std::vector<PostingList>& lists
+            );
 };
+
+
