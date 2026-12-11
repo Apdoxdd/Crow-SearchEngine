@@ -2,6 +2,7 @@
 #include "SQLiteCpp/Column.h"
 #include "SQLiteCpp/Transaction.h"
 
+#include <chrono>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -18,6 +19,8 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <thread>
+#include <chrono>
 
 namespace 
 {
@@ -133,6 +136,9 @@ database::database(const std::string& dbPath, const std::string& schemaPath, db_
 	_db.exec("PRAGMA foreign_keys = ON;");
 	_db.exec("PRAGMA journal_mode = WAL;");
 	_db.exec("PRAGMA synchronous = NORMAL;");
+
+	_db.exec("PRAGMA busy_timeout = 5000;");
+	_db.exec("PRAGMA journal_size_limit = 67108864;");
 
 	std::ifstream schemaFile(schemaPath);
 
@@ -475,6 +481,7 @@ bool database::saveCrawledPages(
     			applyFrequency.reset();
 		}
 		transaction.commit();
+		_db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
 		return true;
 	}
 	catch (const SQLite::Exception& e)
@@ -487,6 +494,7 @@ bool database::saveCrawledPages(
 	catch (const std::exception& e)
 	{
 		std::cerr<<"saveCrawledPages failed: "<<e.what()<<std::endl;
+		std::this_thread::sleep_for(std::chrono::milliseconds(1000));
 		return false;
 	}
 }
@@ -923,6 +931,7 @@ bool database::saveIndexedPages(
 	catch (const std::exception& e)
 	{
 		std::cerr << "saveIndexedPages failed: " << e.what() << std::endl;
+		std::this_thread::sleep_for(std::chrono::milliseconds(1000));
 		return false;
 	}
 }
