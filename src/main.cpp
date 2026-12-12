@@ -15,10 +15,7 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
-#include <saucer/smartview.hpp>
-#include <print>
-#include <saucer/smartview.hpp>
-
+#include "webview/webview.h"
 namespace
 {
     // how often PageRank is recomputed over the whole link graph
@@ -31,37 +28,6 @@ namespace
     constexpr int TOP_K = 20;
 }
 
-coco::stray start(saucer::application *app)
-{
-    auto window  = saucer::window::create(app).value();
-    auto webview = saucer::smartview::create({.window = window});
-
-
-    window->set_title("Hello World!");
-
-
-    webview->expose("call_me", [&](double a, double b)
-    {
-        std::println("Called with: a = {}, b = {}", a, b);
-        return a + b;
-    });
-
-
-    webview->expose("call_me_too", [&]() -> coco::task<double>
-    {
-
-        auto random = *co_await webview->evaluate<double>("Math.random()");
-        std::println("Random: {}", random);
-        co_return random;
-    });
-
-    webview->set_url("https://saucer.app");
-
-    window->show();
-
-
-    co_await app->finish();
-}
 
 
 int main()
@@ -73,7 +39,36 @@ int main()
 
     std::cout << "Database: " << db_path << '\n';
     std::cout << "Schema:   " << schema_path << '\n';
-    saucer::application::create({.id = "hello-world"})->run(start);
+        // TEMP: webview smoke test. Remove once you see the window.
+    try
+    {
+        webview::webview w(false, nullptr);   // false = no devtools
+
+        w.set_title("Crow webview test");
+        w.set_size(520, 320, WEBVIEW_HINT_NONE);
+
+        // JS can call hello(), which runs this C++ lambda and returns JSON
+        w.bind("hello", [](const std::string&) -> std::string
+        {
+            return "\"hi from C++\"";
+        });
+
+        w.set_html(R"(
+            <body style="font-family:sans-serif;padding:2rem">
+              <h1>webview works</h1>
+              <p id="out">waiting for C++...</p>
+              <script>
+                hello().then(r => document.getElementById('out').textContent = r);
+              </script>
+            </body>)");
+
+        w.run();      // blocks until you close the window
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "webview failed: " << e.what() << '\n';
+        return 1;
+    }
 
     // ------------------------------------------------------------
     // Crawler (background thread)

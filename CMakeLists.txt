@@ -69,16 +69,13 @@ target_include_directories(zlibstatic INTERFACE
 )
 add_library(ZLIB::ZLIB ALIAS zlibstatic)
 
+# webview: the GUI window (always built)
+set(WEBVIEW_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
+set(WEBVIEW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(WEBVIEW_BUILD_DOCS     OFF CACHE BOOL "" FORCE)
+add_subdirectory(third-party/webview)
 
-# ============================================================
-# Saucer - Desktop GUI
-# ============================================================
 
-set(saucer_examples OFF CACHE BOOL "" FORCE)
-set(saucer_tests OFF CACHE BOOL "" FORCE)
-set(saucer_static ON CACHE BOOL "" FORCE)
-
-add_subdirectory(third-party/saucer EXCLUDE_FROM_ALL)
 
 
 
@@ -119,7 +116,7 @@ target_link_libraries(crow PRIVATE
     Snowball::libstemmer
     ZLIB::ZLIB
     Threads::Threads
-    saucer::saucer
+    webview::core
 )
 
 target_include_directories(crow PRIVATE
