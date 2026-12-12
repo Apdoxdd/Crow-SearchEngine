@@ -199,8 +199,8 @@ database::database(const std::string& dbPath, const std::string& schemaPath, db_
               ? SQLite::OPEN_READONLY
               : (SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE))
 {
-	_db.exec("PRAGMA busy_timeout = 30000;");
 
+		_db.exec("PRAGMA busy_timeout = 180000;");
 	// read-only connections stop here: no schema, no WAL switch, no writes
 	if (mode == db_mode::read_only)
 		return;
