@@ -62,7 +62,7 @@ int main()
               </script>
             </body>)");
 
-        w.run();      // blocks until you close the window
+//        w.run();      // blocks until you close the window
     }
     catch (const std::exception& e)
     {
