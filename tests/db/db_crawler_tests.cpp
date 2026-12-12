@@ -120,7 +120,7 @@ std::string getQueuePlan()
         inspect,
         "EXPLAIN QUERY PLAN "
         "SELECT url FROM frontier "
-        "WHERE isCrawled = 0 "
+        "WHERE isCrawled = 0 AND retryAfter <= 4102444800 "
         "ORDER BY frequency DESC, id "
         "LIMIT 10;"
     );

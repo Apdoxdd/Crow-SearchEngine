@@ -63,11 +63,24 @@ struct indexed_page // returns which pages got indexed to save in the pages tabl
 ////////////////////////////////END:INDEXERR STRUCTS/////////////////////////////////
 
 ////////////////////////////////CRAWLER STRUCTS//////////////////////////////////////
+
+// why a download failed, picked by the worker, used by the database to choose the wait
+enum class fail_kind
+{
+	normal,        // timeout, connection reset, 5xx, anything unclear: climb the normal ladder
+	rate_limited,  // 429 / 503: the site asked us to slow down, wait at least 5 minutes
+	blocked,       // 401 / 403: bot blocking, few attempts with growing waits
+	permanent      // 404 / 410 / page too big / redirect loop: retrying can never work
+};
+
 struct html_url 
 {
 	std::string url;
 	std::string html;
 	std::string contentHash;
+
+	// only read when html is empty (a failed crawl).
+	fail_kind kind = fail_kind::normal;
 };
 
 struct page_links 
@@ -92,7 +105,7 @@ struct link_graph
 
 //////////////////////////// END: PAGERANK STRUCTS ////////////////////////////////
 
-constexpr int MAX_CRAWL_FAILURES = 5;
+constexpr int MAX_CRAWL_FAILURES = 7;
 class database 
 {
 private:

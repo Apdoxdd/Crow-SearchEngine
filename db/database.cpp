@@ -21,6 +21,8 @@
 #include <limits>
 #include <thread>
 #include <chrono>
+#include <random>
+#include <iterator>
 
 namespace 
 {
@@ -116,6 +118,76 @@ namespace
 			page.l2_norm >= 0;
 	}
 
+		////////////////////////////////// RETRY BACKOFF ////////////////////////////////////
+
+	// seconds since 1970, the same clock retryAfter is stored in
+	std::int64_t nowSeconds()
+	{
+		return std::chrono::duration_cast<std::chrono::seconds>(
+				std::chrono::system_clock::now().time_since_epoch()).count();
+	}
+
+	// wait after the 1st, 2nd, 3rd ... failure: 1 min, 10 min, 1 h, 6 h, 1 day, 1 day
+	// the 7th failure (MAX_CRAWL_FAILURES) retires the url, so it has no entry here
+	constexpr std::int64_t NORMAL_LADDER[] = {60, 600, 3600, 21600, 86400, 86400};
+	static_assert(std::size(NORMAL_LADDER) == MAX_CRAWL_FAILURES - 1,
+			"one wait for every failure that is allowed to retry");
+
+	// 403 gets fewer attempts: 5 min, 10 min, 1 h, 6 h, and the 5th failure retires it
+	constexpr std::int64_t BLOCKED_LADDER[] = {300, 600, 3600, 21600};
+	constexpr int MAX_BLOCKED_FAILURES = 5;
+	static_assert(std::size(BLOCKED_LADDER) == MAX_BLOCKED_FAILURES - 1,
+			"one wait for every failure that is allowed to retry");
+
+	// a rate limited site is never retried sooner than this
+	constexpr std::int64_t RATE_LIMIT_FLOOR = 300;
+
+	struct retry_decision
+	{
+		bool retire = false;                 // true = never crawl this url again
+		std::int64_t delaySeconds = 0;       // wait before the next attempt (ignored when retired)
+	};
+
+	// 'failures' counts THIS failure too (1 = it just failed for the first time)
+	retry_decision decideRetry(fail_kind kind, int failures)
+	{
+		if (failures < 1)
+			failures = 1;
+
+		// retrying can never help, retire on the spot
+		if (kind == fail_kind::permanent)
+			return {true, 0};
+
+		if (kind == fail_kind::blocked)
+		{
+			if (failures >= MAX_BLOCKED_FAILURES)
+				return {true, 0};
+
+			return {false, BLOCKED_LADDER[failures - 1]};
+		}
+
+		// normal and rate_limited share one ladder
+		if (failures >= MAX_CRAWL_FAILURES)
+			return {true, 0};
+
+		std::int64_t delay = NORMAL_LADDER[failures - 1];
+
+		// rate limited: the first waits are too short, lift them to the floor
+		if (kind == fail_kind::rate_limited)
+			delay = std::max(delay, RATE_LIMIT_FLOOR);
+
+		return {false, delay};
+	}
+
+	// adds up to 20% random extra so urls that failed together do not all come back
+	// in the same second. thread_local so no lock is needed
+	std::int64_t withJitter(std::int64_t seconds)
+	{
+		thread_local std::mt19937_64 rng{std::random_device{}()};
+		std::uniform_int_distribution<std::int64_t> extra(0, seconds / 5);
+		return seconds + extra(rng);
+	}
+
 }
 
 				
@@ -205,6 +277,9 @@ bool database::saveCrawledPages(
 		SQLite::Transaction transaction(_db, SQLite::TransactionBehavior::IMMEDIATE);
 		// One transaction for the entire batch
 
+		// one clock reading for the whole batch, every failed url is timed from it
+		const std::int64_t now = nowSeconds();
+
 
 		/* check if hash already exists if so drop row 
 		 * 	if no match exist insert the url
@@ -229,7 +304,8 @@ bool database::saveCrawledPages(
     			"isCrawled = 1, "
     			"isIndexed = CASE WHEN contentHash IS excluded.contentHash "
     			"            THEN isIndexed ELSE 0 END, "
-    			"failCount = 0 "
+    			"failCount = 0, "
+    			"retryAfter = 0 "
     			"RETURNING id;"
 		);
 		// mark a url that had its content the same as another as crawled so we dont keep on crawling it over and over 
@@ -241,22 +317,33 @@ bool database::saveCrawledPages(
     			"WHERE url = ?;"
 		);
 
-        	// A page with an empty body failed to crawl.
-		// After MAX_CRAWL_FAILURES, stop retrying it.
-		SQLite::Statement markFailed(
-    			_db,
-    			"UPDATE frontier SET "
-    			"failCount = failCount + 1, "
-    			"isCrawled = CASE "
-    			"    WHEN isCrawled = 0 AND failCount + 1 >= ?1 THEN 1 "
-    			"    ELSE isCrawled "
-    			"END, "
-    			"isIndexed = CASE "
-    			"    WHEN isCrawled = 0 AND failCount + 1 >= ?2 THEN 1 "
-    			"    ELSE isIndexed "
-    			"END "
-    			"WHERE url = ?3;"
+				// reads how many times a url already failed, so the wait can be picked
+		// from the ladder. a url with no row returns nothing
+		SQLite::Statement getFailCount(
+				_db,
+				"SELECT failCount FROM frontier WHERE url = ?;"
 		);
+
+		// records one failed crawl: the new count, when the url may be tried again,
+		// and retires it (marks it crawled + indexed so no queue picks it) when
+		// ?3 = 1. every right-hand side sees the OLD row, so isCrawled = 0 is the
+		// state from before this update
+		SQLite::Statement markFailed(
+				_db,
+				"UPDATE frontier SET "
+				"failCount = ?1, "
+				"retryAfter = ?2, "
+				"isCrawled = CASE "
+				"    WHEN isCrawled = 0 AND ?3 = 1 THEN 1 "
+				"    ELSE isCrawled "
+				"END, "
+				"isIndexed = CASE "
+				"    WHEN isCrawled = 0 AND ?3 = 1 THEN 1 "
+				"    ELSE isIndexed "
+				"END "
+				"WHERE url = ?4;"
+		);
+
         	// the stored page text and postings describe the OLD content: remove them
 		// when this url comes back with a different hash. "IS NOT" also matches a
 		// NULL hash, and nothing happens if the url is new or unchanged.
@@ -367,11 +454,26 @@ bool database::saveCrawledPages(
     				// Empty HTML means the crawler failed to retrieve the document.
     				if (page.html.empty())
     				{
-        				//std::cerr << "Crawl failed for: " << page.url << '\n';
+        				// failures so far + this one. a url with no row counts as the first
+        				int failures = 1;
 
-        				markFailed.bind(1, MAX_CRAWL_FAILURES);
-        				markFailed.bind(2, MAX_CRAWL_FAILURES);
-        				markFailed.bind(3, page.url);
+        				getFailCount.bind(1, page.url);
+        				if (getFailCount.executeStep())
+            				failures = getFailCount.getColumn(0).getInt() + 1;
+        				getFailCount.reset();
+
+        				// the worker told us why it failed, decideRetry turns that into a wait
+        				const retry_decision decision = decideRetry(page.kind, failures);
+
+        				// a retired url never comes back, so its retry time doesn't matter (0)
+        				const std::int64_t retryAt = decision.retire
+            				? 0
+            				: now + withJitter(decision.delaySeconds);
+
+        				markFailed.bind(1, failures);
+        				markFailed.bind(2, retryAt);
+        				markFailed.bind(3, decision.retire ? 1 : 0);
+        				markFailed.bind(4, page.url);
         				markFailed.exec();
         				markFailed.reset();
 
@@ -380,6 +482,7 @@ bool database::saveCrawledPages(
 
         				continue;
     				}
+
 
     // Other invalid data is skipped, but does not count as a crawl failure.
     if (page.contentHash.empty() ||
@@ -529,20 +632,20 @@ bool database::getUrlsToCrawl(
 		// no transaction as it would it would take the writing when i dont need it
 
 		////////////////////////////////// QUERY ////////////////////////////////////
-		// "isCrawled = 0" matches the partial index idx_frontier_queue, and
-		// ORDER BY frequency DESC follows that index's order, so sqlite reads only
-		// the first 'limit' index entries (no table scan, no sorting).
-		// id is the rowid, the hidden last column of every index, so the tiebreak
-		// costs nothing: among equal frequencies the earliest discovered url wins.
+		// "isCrawled = 0" matches the partial index idx_frontier_queue. retryAfter is
+		// the third column of that index, so the "wait is over" check is done inside
+		// the index and urls still cooling down are skipped without reading their rows.
+		// ORDER BY frequency DESC, id follows the index order, so there is no sorting
 		SQLite::Statement query(
 				_db,
 				"SELECT url FROM frontier "
-				"WHERE isCrawled = 0 "
+				"WHERE isCrawled = 0 AND retryAfter <= ?1 "
 				"ORDER BY frequency DESC, id "
-				"LIMIT ?;"
+				"LIMIT ?2;"
 				);
 
-		query.bind(1, limit);
+		query.bind(1, nowSeconds());
+		query.bind(2, limit);
 
 		////////////////////////////////// READ ROWS ////////////////////////////////////
 
