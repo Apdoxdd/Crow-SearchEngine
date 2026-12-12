@@ -15,6 +15,9 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#include <saucer/smartview.hpp>
+#include <print>
+#include <saucer/smartview.hpp>
 
 namespace
 {
@@ -28,6 +31,39 @@ namespace
     constexpr int TOP_K = 20;
 }
 
+coco::stray start(saucer::application *app)
+{
+    auto window  = saucer::window::create(app).value();
+    auto webview = saucer::smartview::create({.window = window});
+
+
+    window->set_title("Hello World!");
+
+
+    webview->expose("call_me", [&](double a, double b)
+    {
+        std::println("Called with: a = {}, b = {}", a, b);
+        return a + b;
+    });
+
+
+    webview->expose("call_me_too", [&]() -> coco::task<double>
+    {
+
+        auto random = *co_await webview->evaluate<double>("Math.random()");
+        std::println("Random: {}", random);
+        co_return random;
+    });
+
+    webview->set_url("https://saucer.app");
+
+    window->show();
+
+
+    co_await app->finish();
+}
+
+
 int main()
 {
     using clock = std::chrono::steady_clock;
@@ -37,6 +73,7 @@ int main()
 
     std::cout << "Database: " << db_path << '\n';
     std::cout << "Schema:   " << schema_path << '\n';
+    saucer::application::create({.id = "hello-world"})->run(start);
 
     // ------------------------------------------------------------
     // Crawler (background thread)

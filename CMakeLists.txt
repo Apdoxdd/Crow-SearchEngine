@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.25)
 project(crow LANGUAGES C CXX)
 
 find_package(Threads REQUIRED)
@@ -70,6 +70,16 @@ target_include_directories(zlibstatic INTERFACE
 add_library(ZLIB::ZLIB ALIAS zlibstatic)
 
 
+# ============================================================
+# Saucer - Desktop GUI
+# ============================================================
+
+set(saucer_examples OFF CACHE BOOL "" FORCE)
+set(saucer_tests OFF CACHE BOOL "" FORCE)
+set(saucer_static ON CACHE BOOL "" FORCE)
+
+add_subdirectory(third-party/saucer EXCLUDE_FROM_ALL)
+
 
 
 configure_file(
@@ -109,6 +119,7 @@ target_link_libraries(crow PRIVATE
     Snowball::libstemmer
     ZLIB::ZLIB
     Threads::Threads
+    saucer::saucer
 )
 
 target_include_directories(crow PRIVATE
