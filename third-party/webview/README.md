@@ -1,7 +1,7 @@
 # webview
 
 <a href="https://discord.gg/24KMecn" title="Join the chat at Discord"><img src="https://assets-global.website-files.com/6257adef93867e50d84d30e2/636e0b5061df29d55a92d945_full_logo_blurple_RGB.svg" alt="Discord" height="20" /></a>
-[![Build Status](https://img.shields.io/github/actions/workflow/status/webview/webview/ci.yaml?branch=master)](https://github.com/webview/webview)
+[![Build Status](https://img.shields.io/github/actions/workflow/status/webview/webview/ci.yaml?branch=master)](https://github.com/webview/webview/actions)
 
 A tiny cross-platform webview library for C/C++ to build modern cross-platform GUIs.
 
@@ -26,7 +26,7 @@ The most up-to-date documentation is right in the source code. Improving the doc
 
 ## Prerequisites
 
-Your compiler must support minimum C++11 except for platforms that require a more modern version.
+Your compiler must support minimum C++11.
 
 This project uses CMake and Ninja, and while recommended for your convenience, these tools aren't required for using the library.
 
@@ -117,7 +117,7 @@ include(FetchContent)
 FetchContent_Declare(
     webview
     GIT_REPOSITORY https://github.com/webview/webview
-    GIT_TAG 1.12.0)
+    GIT_TAG 0.12.0)
 FetchContent_MakeAvailable(webview)
 
 add_executable(example WIN32)
@@ -144,7 +144,7 @@ int main() {
     w.set_html("Thanks for using webview!");
     w.run();
   } catch (const webview::exception &e) {
-    std::cerr << e.what() << std::endl;
+    std::cerr << e.what() << '\n';
     return 1;
   }
 
@@ -168,7 +168,7 @@ include(FetchContent)
 FetchContent_Declare(
     webview
     GIT_REPOSITORY https://github.com/webview/webview
-    GIT_TAG 1.12.0)
+    GIT_TAG 0.12.0)
 FetchContent_MakeAvailable(webview)
 
 add_executable(example WIN32)
@@ -216,6 +216,41 @@ cmake --build build
 
 Find the executable in the `build/bin` directory.
 
+### Building Amalgamated Library
+
+An amalgamated library can be built when building the project using CMake, or the `amalgamate.py` script can be invoked directly.
+
+The latter is described below.
+
+```sh
+python3 scripts/amalgamate/amalgamate.py --base core --search include --output webview_amalgamation.h src
+```
+
+See `python3 scripts/amalgamate/amalgamate.py --help` for script usage.
+
+### Non-CMake Usage
+
+Here's an example for invoking GCC/Clang-like compilers directly. Use the `main.cc` file from the previous example.
+
+Place either the amalgamated `webview.h` header or all of the individual files into `libs/webview`, and `WebView2.h` from [MS WebView2][ms-webview2-sdk] into `libs`.
+
+Build the project on your chosen platform.
+
+<details>
+  <summary>macOS</summary>
+  <pre><code>c++ main.cc -O2 --std=c++11 -Ilibs -framework WebKit -ldl -o example</code></pre>
+</details>
+
+<details>
+  <summary>Linux</summary>
+  <pre><code>c++ main.cc -O2 --std=c++11 -Ilibs $(pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.1) -ldl -o example</code></pre>
+</details>
+
+<details>
+  <summary>Windows</summary>
+  <pre><code>c++ main.cc -O2 --std=c++14 -static -mwindows -Ilibs -ladvapi32 -lole32 -lshell32 -lshlwapi -luser32 -lversion -o example</code></pre>
+</details>
+
 ## Customization
 
 ### CMake Targets
@@ -242,6 +277,7 @@ The following boolean options can be used when building the webview project stan
 Option                            | Description
 ------                            | -----------
 `WEBVIEW_BUILD`                   | Enable building
+`WEBVIEW_BUILD_AMALGAMATION`      | Build amalgamated library
 `WEBVIEW_BUILD_DOCS`              | Build documentation
 `WEBVIEW_BUILD_EXAMPLES`          | Build examples
 `WEBVIEW_BUILD_SHARED_LIBRARY`    | Build shared libraries
@@ -254,6 +290,10 @@ Option                            | Description
 `WEBVIEW_INSTALL_DOCS`            | Install documentation
 `WEBVIEW_INSTALL_TARGETS`         | Install targets
 `WEBVIEW_IS_CI`                   | Initialized by the `CI` environment variable
+`WEBVIEW_PACKAGE_AMALGAMATION`    | Package amalgamated library
+`WEBVIEW_PACKAGE_DOCS`            | Package documentation
+`WEBVIEW_PACKAGE_HEADERS`         | Package headers
+`WEBVIEW_PACKAGE_LIB`             | Package compiled libraries
 `WEBVIEW_STRICT_CHECKS`           | Make checks strict
 `WEBVIEW_STRICT_CLANG_FORMAT`     | Make clang-format check strict
 `WEBVIEW_STRICT_CLANG_TIDY`       | Make clang-tidy check strict
@@ -340,6 +380,14 @@ Here are some of the noteworthy ways our implementation of the loader differs fr
 
 [Customization options](#Customization) can be used to change how the library integrates the WebView2 loader.
 
+## Thread Safety
+
+Since library functions generally do not have thread safety guarantees, `webview_dispatch()` (C) / `webview::dispatch()` (C++) can be used to schedule code to execute on the main/GUI thread and thereby make that execution safe in multi-threaded applications.
+
+`webview_return()` (C) / `webview::resolve()` (C++) uses `*dispatch()` internally and is therefore safe to call from another thread.
+
+The main/GUI thread should be the thread that calls `webview_run()` (C) / `webview::run()` (C++).
+
 ## Development
 
 This project uses the CMake build system.
@@ -348,6 +396,8 @@ This project uses the CMake build system.
 
 In addition to the dependencies mentioned earlier in this document for developing *with* the webview library, the following are used during development *of* the webview library.
 
+* Amalgamation:
+  * Python >= 3.9
 * Checks:
   * `clang-format`
   * `clang-tidy`
@@ -415,7 +465,7 @@ Bun         | [tr1ckydev/webview-bun](https://github.com/tr1ckydev/webview-bun)
 C#          | [webview/webview_csharp](https://github.com/webview/webview_csharp)
 C3          | [thechampagne/webview-c3](https://github.com/thechampagne/webview-c3)
 Crystal     | [naqvis/webview](https://github.com/naqvis/webview)
-D           | [thechampagne/webview-d](https://github.com/thechampagne/webview-d)
+D           | [thechampagne/webview-d](https://github.com/thechampagne/webview-d), [ronnie-w/webviewd](https://github.com/ronnie-w/webviewd)
 Deno        | [webview/webview_deno](https://github.com/webview/webview_deno)
 Go          | [webview/webview_go][webview_go]
 Harbour     | [EricLendvai/Harbour_WebView](https://github.com/EricLendvai/Harbour_WebView)
@@ -423,17 +473,20 @@ Haskell     | [lettier/webviewhs](https://github.com/lettier/webviewhs)
 Janet       | [janet-lang/webview](https://github.com/janet-lang/webview)
 Java        | [webview/webview_java](https://github.com/webview/webview_java)
 Kotlin      | [Winterreisender/webviewko](https://github.com/Winterreisender/webviewko)
+MoonBit     | [justjavac/moonbit-webview](https://github.com/justjavac/moonbit-webview)
 Nim         | [oskca/webview](https://github.com/oskca/webview), [neroist/webview](https://github.com/neroist/webview)
 Node.js     | [Winterreisender/webview-nodejs](https://github.com/Winterreisender/webview-nodejs)
 Odin        | [thechampagne/webview-odin](https://github.com/thechampagne/webview-odin)
 Pascal      | [PierceNg/fpwebview](http://github.com/PierceNg/fpwebview)
-Python      | [zserge/webview-python](https://github.com/zserge/webview-python)
-PHP         | [0hr/php-webview](https://github.com/0hr/php-webview)
+Python      | [congzhangzh/webview_python](https://github.com/congzhangzh/webview_python), [zserge/webview-python](https://github.com/zserge/webview-python), [RustamovHumoyunMirzo/AppVerse](https://github.com/RustamovHumoyunMirzo/AppVerse)
+PHP         | [0hr/php-webview](https://github.com/0hr/php-webview), [KingBes/pebview](https://github.com/KingBes/pebview), [happystraw/php-ext-webview](https://github.com/happystraw/php-ext-webview)
+Ring        | [ysdragon/webview](https://github.com/ysdragon/webview)
 Ruby        | [Maaarcocr/webview_ruby](https://github.com/Maaarcocr/webview_ruby)
 Rust        | [Boscop/web-view](https://github.com/Boscop/web-view)
 Swift       | [jakenvac/SwiftWebview](https://github.com/jakenvac/SwiftWebview)
 V           | [malisipi/mui](https://github.com/malisipi/mui/tree/main/webview), [ttytm/webview](https://github.com/ttytm/webview)
-Zig         | [thechampagne/webview-zig](https://github.com/thechampagne/webview-zig)
+Vala        | [taozuhong/webview-vala](https://github.com/taozuhong/webview-vala)
+Zig         | [thechampagne/webview-zig](https://github.com/thechampagne/webview-zig), [happystraw/zig-webview](https://github.com/happystraw/zig-webview)
 
 If you wish to add bindings to the list, feel free to submit a pull request or [open an issue][issues-new].
 

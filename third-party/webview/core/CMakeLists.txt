@@ -55,3 +55,40 @@ endif()
 if(WEBVIEW_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
+
+if(WEBVIEW_BUILD_AMALGAMATION)
+    webview_find_python3(${WEBVIEW_IS_CI})
+    if(Python3_FOUND)
+        webview_find_clang_format(${WEBVIEW_IS_CI})
+        if(WEBVIEW_CLANG_FORMAT_EXE)
+            file(GLOB_RECURSE HEADER_FILES CONFIGURE_DEPENDS include/**)
+            file(GLOB_RECURSE SOURCE_FILES CONFIGURE_DEPENDS src/**)
+            set(AMALGAMATION_STAMP_FILE "${CMAKE_CURRENT_BINARY_DIR}/amalgamation/webview.h.stamp")
+
+            add_custom_command(
+                OUTPUT "${AMALGAMATION_STAMP_FILE}"
+                COMMAND "${CMAKE_COMMAND}" -E touch "${AMALGAMATION_STAMP_FILE}"
+                COMMAND ${Python3_EXECUTABLE}
+                    "${PROJECT_SOURCE_DIR}/scripts/amalgamate/amalgamate.py"
+                    --clang-format-exe "${WEBVIEW_CLANG_FORMAT_EXE}"
+                    --base "${CMAKE_CURRENT_SOURCE_DIR}"
+                    --search include
+                    --output "${CMAKE_CURRENT_BINARY_DIR}/amalgamation/webview.h"
+                    ${SOURCE_FILES}
+                DEPENDS ${HEADER_FILES} ${SOURCE_FILES}
+                COMMENT "Building amalgamation..."
+                VERBATIM)
+
+            add_custom_target(webview_amalgamate ALL
+                DEPENDS "${AMALGAMATION_STAMP_FILE}")
+
+            install(FILES "${CMAKE_CURRENT_BINARY_DIR}/amalgamation/webview.h"
+                DESTINATION .
+                COMPONENT webview_amalgamation)
+        else()
+            message(WARNING "Skipping amalgamation as clang-format was not found")
+        endif()
+    else()
+        message(WARNING "Skipping amalgamation as Python 3 was not found")
+    endif()
+endif()
