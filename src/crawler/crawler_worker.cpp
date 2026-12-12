@@ -25,6 +25,8 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
+#include <map>
+#include <mutex>
 
 // ============================================================
 // SHA-256
