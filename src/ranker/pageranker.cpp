@@ -116,6 +116,8 @@ bool pageRanker::updateRanks()
         return false;
     }
 
+    _db.checkpoint();   // snapshot just released: the WAL can reset now
+
     // Nothing to calculate.
     if (graph.ids.empty())
         return true;

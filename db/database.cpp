@@ -137,7 +137,6 @@ database::database(const std::string& dbPath, const std::string& schemaPath, db_
 	_db.exec("PRAGMA journal_mode = WAL;");
 	_db.exec("PRAGMA synchronous = NORMAL;");
 
-	_db.exec("PRAGMA busy_timeout = 5000;");
 	_db.exec("PRAGMA journal_size_limit = 67108864;");
 
 	std::ifstream schemaFile(schemaPath);
@@ -187,6 +186,13 @@ database::database(const std::string& dbPath, const std::string& schemaPath, db_
         );
     }
 }
+}
+
+void database::checkpoint() noexcept
+{
+    // best effort: a blocked or failed checkpoint is harmless, the next one retries
+    try { _db.exec("PRAGMA wal_checkpoint(TRUNCATE);"); }
+    catch (...) {}
 }
 
 bool database::saveCrawledPages(
@@ -481,7 +487,6 @@ bool database::saveCrawledPages(
     			applyFrequency.reset();
 		}
 		transaction.commit();
-		_db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
 		return true;
 	}
 	catch (const SQLite::Exception& e)

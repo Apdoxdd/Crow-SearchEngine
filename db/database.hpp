@@ -105,6 +105,8 @@ public:
 			db_mode mode = db_mode::read_write
 		);
 
+	void checkpoint() noexcept;
+
 	// CRAWLER OPERATIONS 
 	bool saveCrawledPages( 
 			const std::vector<html_url>& html_urls,
