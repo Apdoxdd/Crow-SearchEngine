@@ -574,6 +574,51 @@ std::size_t writeCallback(
     return bytes;
 }
 
+// ============================================================
+// Failure classification
+// ============================================================
+
+// Decides how the database should treat a failed download.
+// 'result' is curl's own error, 'http_status' is the server's answer (0 if none)
+fail_kind classifyFailure(CURLcode result, long http_status)
+{
+    if (result == CURLE_OK)
+    {
+        // page does not exist, asking again gets the same answer
+        if (http_status == 404 || http_status == 410)
+            return fail_kind::permanent;
+
+        // "too many requests" / "overloaded, come back later"
+        if (http_status == 429 || http_status == 503)
+            return fail_kind::rate_limited;
+
+        // refused us: usually bot blocking
+        if (http_status == 401 || http_status == 403)
+            return fail_kind::blocked;
+
+        // other 4xx/5xx, or a 2xx whose body could not be processed
+        return fail_kind::normal;
+    }
+
+    switch (result)
+    {
+        // the redirect chain never ends, so it never will
+        case CURLE_TOO_MANY_REDIRECTS:
+        // the page is bigger than MAX_DOWNLOAD_BYTES
+        case CURLE_FILESIZE_EXCEEDED:
+        // writeCallback returns 0 only when the body passes the size limit
+        case CURLE_WRITE_ERROR:
+        // the url itself can't be fetched
+        case CURLE_UNSUPPORTED_PROTOCOL:
+        case CURLE_URL_MALFORMAT:
+            return fail_kind::permanent;
+
+        // timeouts, resets, DNS hiccups: may work later
+        default:
+            return fail_kind::normal;
+    }
+}
+
 } // anonymous namespace
 
 
@@ -961,6 +1006,8 @@ struct crawler_worker::implementation
             }
 
             crawl_result.page.url = task.url;
+       	     // tells the database why, so it can pick the wait (or retire the url)
+            crawl_result.page.kind = classifyFailure(result, http_status);
 
             // Empty HTML tells the database this URL failed.
             pushResult(std::move(crawl_result));

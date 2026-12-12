@@ -1,9 +1,21 @@
+
 // tests/crawler/crawler_tests.cpp
 //
 //   ./crawler_tests                  functional tests (what ctest runs)
-//   ./crawler_tests --perf           performance matrix only
+//   ./crawler_tests --perf           throughput sweep only
 //   ./crawler_tests --all            both
-//   --perf-pages=N   --latency-ms=N  tune the performance run
+//
+// Throughput sweep options (all optional):
+//   --perf-set=handles|threads|total|grid|all   which experiments to run (default all)
+//        handles : 1 thread, 50 .. 1000 handles          (how far can ONE worker go?)
+//        threads : 100 handles per thread, 1 .. 8 threads (does adding threads help?)
+//        total   : same total connections, split into more threads with fewer handles each
+//        grid    : threads {1,2,4,8} x handles {50,100,200,300,500}
+//   --perf-mode=worker|full|both                worker = no database, full = manager + workers + database (default both)
+//   --latency-ms=N       simulated server latency per page (default 200, closer to the real internet)
+//   --perf-pages=N       minimum pages per run (default 4000, grows with the connection count)
+//   --perf-max-conns=N   skip configs with threads * handles above N (default 4000)
+//   --perf-runs=N        repeat every config N times and keep the median run (default 1)
 //
 // Run from the project root (needs db/schema.sql, writes tests/crawler/temp/).
 
@@ -30,13 +42,14 @@
 #endif
 
 // Unity include: exposes the anonymous-namespace helpers of crawler_worker.cpp
-// (sha256, compressHtml, normalize_link, extractLinks, MAX_DOWNLOAD_BYTES, ...).
+// (sha256, compressHtml, normalize_link, extractLinks, classifyFailure, MAX_DOWNLOAD_BYTES, ...).
 #include "crawler_worker.cpp"
 
 #include "crawler.hpp"
 #include "database.hpp"
 #include <SQLiteCpp/SQLiteCpp.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -52,6 +65,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace std::chrono_literals;
@@ -80,6 +94,13 @@ static long long msSince(clock_type::time_point t0)
 {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
         clock_type::now() - t0).count();
+}
+
+// seconds since 1970, the same clock the database stores retryAfter in
+static long long unixNow()
+{
+    return std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
 static bool waitUntil(const std::function<bool()>& pred,
@@ -201,8 +222,11 @@ static const char* reasonPhrase(int status)
     {
         case 200: return "OK";
         case 302: return "Found";
+        case 401: return "Unauthorized";
         case 403: return "Forbidden";
         case 404: return "Not Found";
+        case 410: return "Gone";
+        case 429: return "Too Many Requests";
         case 500: return "Internal Server Error";
         case 503: return "Service Unavailable";
         default:  return "Status";
@@ -237,6 +261,12 @@ public:
         if (listener_ == BAD_SOCK)
             throw std::runtime_error("socket() failed");
 
+#ifndef _WIN32
+        // accept loop uses select(), which cannot handle descriptors >= FD_SETSIZE
+        if (listener_ >= FD_SETSIZE)
+            throw std::runtime_error("listener descriptor too high for select()");
+#endif
+
         int yes = 1;
         setsockopt(listener_, SOL_SOCKET, SO_REUSEADDR,
                    reinterpret_cast<const char*>(&yes), sizeof(yes));
@@ -246,8 +276,10 @@ public:
         addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         addr.sin_port = 0;
 
+        // SOMAXCONN as the backlog: thousands of downloads can connect in the same instant
+        // in the throughput sweep, a small backlog would drop some of them and skew the numbers
         if (::bind(listener_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
-            ::listen(listener_, 1024) != 0)
+            ::listen(listener_, SOMAXCONN) != 0)
             throw std::runtime_error("bind/listen failed");
 
         socklen_t len = sizeof(addr);
@@ -308,11 +340,21 @@ private:
             if (client == BAD_SOCK) continue;
 
             ++active_;
-            std::thread([this, client]
+            try
             {
-                serve(client);
+                std::thread([this, client]
+                {
+                    serve(client);
+                    --active_;
+                }).detach();
+            }
+            catch (const std::exception&)
+            {
+                // the machine refused another thread (thousands of connections):
+                // drop this one connection instead of crashing the whole test run
                 --active_;
-            }).detach();
+                closeSock(client);
+            }
         }
     }
 
@@ -357,8 +399,15 @@ private:
 
         const http_response r = handler_(path);
 
-        for (int waited = 0; waited < r.delay_ms && !stopping_.load(); waited += 10)
-            std::this_thread::sleep_for(10ms);
+        // wait in steps of at most 50 ms (still stops quickly on shutdown).
+        // the old 10 ms step made thousands of sleeping connections wake up
+        // 100 times a second each, which would eat the CPU the crawler needs
+        for (int waited = 0; waited < r.delay_ms && !stopping_.load();)
+        {
+            const int step = std::min(50, r.delay_ms - waited);
+            std::this_thread::sleep_for(std::chrono::milliseconds(step));
+            waited += step;
+        }
         if (stopping_.load()) return;
 
         std::string head = "HTTP/1.1 " + std::to_string(r.status) + " " +
@@ -534,6 +583,7 @@ struct row_info
     int frequency = -1, crawled = -1, indexed = -1, failCount = -1;
     bool htmlNull = true;
     int hashLen = 0;
+    long long retryAfter = 0;        // unix seconds, 0 = no wait
 };
 
 static row_info rowOf(const std::string& dbPath, const std::string& url)
@@ -541,7 +591,7 @@ static row_info rowOf(const std::string& dbPath, const std::string& url)
     SQLite::Database ro(dbPath, SQLite::OPEN_READONLY);
     SQLite::Statement q(ro,
         "SELECT frequency, isCrawled, isIndexed, failCount, html IS NULL, "
-        "COALESCE(length(contentHash), 0) FROM frontier WHERE url = ?;");
+        "COALESCE(length(contentHash), 0), retryAfter FROM frontier WHERE url = ?;");
     q.bind(1, url);
     row_info r;
     if (!q.executeStep()) return r;
@@ -552,6 +602,7 @@ static row_info rowOf(const std::string& dbPath, const std::string& url)
     r.failCount = q.getColumn(3).getInt();
     r.htmlNull = q.getColumn(4).getInt() != 0;
     r.hashLen = q.getColumn(5).getInt();
+    r.retryAfter = q.getColumn(6).getInt64();
     return r;
 }
 
@@ -568,7 +619,11 @@ static bool edgeExists(const std::string& dbPath, const std::string& from,
     return q.executeStep();
 }
 
-// Done = something was discovered and nothing is left in the crawl queue.
+// Done = something was discovered and no url is waiting for its FIRST attempt.
+// a url that failed (failCount > 0) may still be uncrawled, but it now sits out a
+// retryAfter wait of a minute or more, so waiting for "nothing uncrawled" would
+// hang until the timeout whenever one download fails. a url that was never tried
+// (or is still downloading) has failCount = 0 and isCrawled = 0
 static bool waitForCrawlDone(const std::string& dbPath,
                              std::chrono::milliseconds timeout)
 {
@@ -577,7 +632,9 @@ static bool waitForCrawlDone(const std::string& dbPath,
         try
         {
             return scalarAt(dbPath, "SELECT COUNT(*) FROM frontier") > 0 &&
-                   scalarAt(dbPath, "SELECT COUNT(*) FROM frontier WHERE isCrawled = 0") == 0;
+                   scalarAt(dbPath,
+                       "SELECT COUNT(*) FROM frontier "
+                       "WHERE isCrawled = 0 AND failCount = 0") == 0;
         }
         catch (const std::exception&) { return false; }
     }, timeout, 20ms);
@@ -595,13 +652,18 @@ static std::unique_ptr<test_server> makeSite()
 }
 
 // ============================================================
-// Performance helpers
+// Throughput sweep
 // ============================================================
-
-// Edit these to change the matrix. 300 handles x 4 threads needs a high
-// "ulimit -n" (each connection costs 2 fds here: client + server).
-static const std::vector<std::size_t> PERF_THREADS{1, 2, 4};
-static const std::vector<std::size_t> PERF_HANDLES{10, 25, 50, 100};
+//
+// What is measured: pages per second for a given (threads, handles) pair, where
+// threads = crawler workers and handles = concurrent downloads per worker, so
+// threads * handles = the connections that can be open at once.
+//
+// What the numbers mean: the test server runs inside this same process (one thread
+// per connection), so the machine is shared between crawler and server. Compare the
+// configs with EACH OTHER, do not read the absolute numbers as real internet speed.
+// The simulated latency decides how many connections are useful: pages/s can never
+// pass connections / latency (200 ms and 300 connections -> at most 1500 pages/s).
 
 static http_response perfPage(const std::string& path, int total, int latency_ms)
 {
@@ -628,27 +690,100 @@ struct perf_result
     double seconds = 0;
     long long pages = 0;
     unsigned long long timeouts = 0, http = 0, other = 0;
+    int peakConnections = 0;        // most connections the server saw open at once
     bool finished = false;
+    bool skipped = false;
+    std::string note;               // why a config was skipped
+
+    double pagesPerSecond() const { return seconds > 0 ? pages / seconds : 0.0; }
+    unsigned long long failures() const { return timeouts + http + other; }
+
+    // a run only counts for the ranking if it finished and at most 1% of the downloads failed:
+    // a config that overloads the machine and "wins" by dropping pages is not a good config
+    bool valid() const
+    {
+        return finished && !skipped &&
+               failures() * 100 <= static_cast<unsigned long long>(pages);
+    }
 };
 
-static void printPerfHeader(const std::string& title)
+struct perf_point
 {
-    std::cout << "\n=== " << title << " ===\n"
-              << std::setw(8) << "threads" << std::setw(9) << "handles"
-              << std::setw(8) << "pages" << std::setw(10) << "seconds"
-              << std::setw(10) << "pages/s" << "   failures (timeout/http/other)\n";
+    std::size_t threads = 0, handles = 0;
+    perf_result res;
+
+    std::size_t conns() const { return threads * handles; }
+};
+
+struct perf_options
+{
+    int pages = 4000;                 // minimum pages per run (grows with the connection count)
+    int latencyMs = 200;              // simulated server latency per page
+    std::string set = "all";          // handles | threads | total | grid | all
+    std::string mode = "both";        // worker | full | both
+    std::size_t maxConns = 4000;      // skip configs with threads * handles above this
+    int runs = 1;                     // repeat every config, keep the median run
+};
+
+struct perf_group
+{
+    std::string title;
+    std::vector<std::pair<std::size_t, std::size_t>> configs;     // (threads, handles)
+};
+
+static std::vector<perf_group> perfGroups(const std::string& set)
+{
+    std::vector<perf_group> groups;
+    const auto want = [&](const char* name) { return set == "all" || set == name; };
+
+    if (want("handles"))
+        groups.push_back({"ONE thread, more and more handles: how far can a single worker go?",
+            {{1, 50}, {1, 100}, {1, 200}, {1, 300}, {1, 400}, {1, 500}, {1, 750}, {1, 1000}}});
+
+    if (want("threads"))
+        groups.push_back({"100 handles per thread, more and more threads: does adding threads help?",
+            {{1, 100}, {2, 100}, {3, 100}, {4, 100}, {6, 100}, {8, 100}}});
+
+    if (want("total"))
+    {
+        groups.push_back({"400 connections in total, split across more threads with fewer handles",
+            {{1, 400}, {2, 200}, {4, 100}, {8, 50}}});
+        groups.push_back({"800 connections in total, split across more threads with fewer handles",
+            {{1, 800}, {2, 400}, {4, 200}, {8, 100}}});
+    }
+
+    if (want("grid"))
+    {
+        perf_group grid{"Grid: threads x handles", {}};
+        for (std::size_t t : {1, 2, 4, 8})
+            for (std::size_t h : {50, 100, 200, 300, 500})
+                grid.configs.push_back({t, h});
+        groups.push_back(std::move(grid));
+    }
+
+    return groups;
 }
 
-static void printPerfRow(std::size_t threads, std::size_t handles,
-                         const perf_result& r)
+// Each connection costs two descriptors here (the crawler side and the test server side).
+static long long fileDescriptorLimit()
 {
-    std::cout << std::setw(8) << threads << std::setw(9) << handles
-              << std::setw(8) << r.pages
-              << std::setw(10) << std::fixed << std::setprecision(2) << r.seconds
-              << std::setw(10) << std::setprecision(1)
-              << (r.seconds > 0 ? r.pages / r.seconds : 0.0)
-              << "   " << r.timeouts << '/' << r.http << '/' << r.other
-              << (r.finished ? "" : "   (TIMED OUT)") << '\n';
+#ifdef _WIN32
+    return 1000000;                       // no meaningful per-process limit
+#else
+    rlimit rl{};
+    if (getrlimit(RLIMIT_NOFILE, &rl) != 0) return 1024;
+    if (rl.rlim_cur == RLIM_INFINITY) return 1000000;
+    return static_cast<long long>(rl.rlim_cur);
+#endif
+}
+
+// The crawl has to be much longer than its ramp-up, or a big config would only ever
+// measure "how fast can the first few hundred links be discovered". So bigger configs
+// get more pages: at least 6 per connection, at most 60000.
+static int perfPagesFor(std::size_t conns, int basePages)
+{
+    const long long wanted = std::max<long long>(basePages, 6LL * static_cast<long long>(conns));
+    return static_cast<int>(std::min<long long>(wanted, 60000));
 }
 
 // Workers only: download + hash + parse + compress, no database.
@@ -706,31 +841,62 @@ static perf_result runWorkerPerf(std::size_t threads, std::size_t handles,
     res.timeouts = stats.fail_timeout.load();
     res.http = stats.fail_http.load();
     res.other = stats.fail_other.load();
+    res.peakConnections = server.peakConcurrent();
     res.finished = collected >= total;
 
     for (auto& w : workers) w->stop();
     return res;
 }
 
+// The crawler prints "Started", stats and "Shutdown complete" lines to cout. While a
+// full-mode run is timed those lines would break up the results table, so cout is
+// pointed at a sink for the duration of the run and restored afterwards.
+struct quiet_cout
+{
+    struct null_buf : std::streambuf
+    {
+        int overflow(int c) override { return c; }      // swallow every character
+    };
+
+    null_buf sink;
+    std::streambuf* saved;
+
+    quiet_cout() : saved(std::cout.rdbuf(&sink)) {}
+    ~quiet_cout() { std::cout.rdbuf(saved); }
+
+    quiet_cout(const quiet_cout&) = delete;
+    quiet_cout& operator=(const quiet_cout&) = delete;
+};
+
 // Whole pipeline: manager + workers + database.
 static perf_result runFullPerf(std::size_t threads, std::size_t handles,
-                               int total, int latency_ms, int seeds)
+                               int total, int latency_ms)
 {
     test_server server([=](const std::string& p) { return perfPage(p, total, latency_ms); });
 
     const std::string dbPath = freshDb("perf.db");
     crawl_run run(dbPath, crawlConfig(threads, handles, 500));
 
+    // enough seeds to fill every slot right away, otherwise the first seconds only
+    // measure how fast links are discovered, not how many downloads the config can run
+    const int seeds = static_cast<int>(std::max<std::size_t>(
+        1, std::min<std::size_t>(static_cast<std::size_t>(total), 2 * threads * handles)));
+
     std::vector<std::string> seedUrls;
     for (int i = 0; i < seeds; ++i)
         seedUrls.push_back(server.url("/page/" + std::to_string(i)));
     run.db.addSeedUrls(seedUrls);
 
-    const auto t0 = clock_type::now();
-    run.start();
-    const bool done = waitForCrawlDone(dbPath, 180000ms);
-    const double seconds = msSince(t0) / 1000.0;
-    run.finish();
+    bool done = false;
+    double seconds = 0;
+    {
+        quiet_cout quiet;       // hides the crawler's own start / stats / shutdown lines
+        const auto t0 = clock_type::now();
+        run.start();
+        done = waitForCrawlDone(dbPath, 180000ms);
+        seconds = msSince(t0) / 1000.0;
+        run.finish();
+    }
 
     perf_result res;
     res.seconds = seconds;
@@ -740,25 +906,210 @@ static perf_result runFullPerf(std::size_t threads, std::size_t handles,
     res.timeouts = s.fail_timeout.load();
     res.http = s.fail_http.load();
     res.other = s.fail_other.load();
+    res.peakConnections = server.peakConcurrent();
     res.finished = done;
     return res;
 }
 
-static void runPerfMatrix(int total, int latency_ms)
+// Runs one config 'runs' times and keeps the median, so one noisy run does not decide.
+static perf_result measure(bool full, std::size_t threads, std::size_t handles,
+                           const perf_options& opt)
 {
-    std::cout << "Performance: " << total << " pages, simulated server latency "
-              << latency_ms << " ms, loopback server on the same machine.\n"
-              << "threads = crawler workers, handles = concurrent downloads per worker.\n";
+    const int total = perfPagesFor(threads * handles, opt.pages);
 
-    printPerfHeader("Workers only (download + parse + hash + compress, no DB)");
-    for (auto t : PERF_THREADS)
-        for (auto h : PERF_HANDLES)
-            printPerfRow(t, h, runWorkerPerf(t, h, total, latency_ms));
+    std::vector<perf_result> runs;
+    for (int i = 0; i < std::max(1, opt.runs); ++i)
+        runs.push_back(full ? runFullPerf(threads, handles, total, opt.latencyMs)
+                            : runWorkerPerf(threads, handles, total, opt.latencyMs));
 
-    printPerfHeader("Full crawler (manager + workers + database)");
-    for (auto t : PERF_THREADS)
-        for (auto h : PERF_HANDLES)
-            printPerfRow(t, h, runFullPerf(t, h, total, latency_ms, 50));
+    std::sort(runs.begin(), runs.end(),
+              [](const perf_result& a, const perf_result& b)
+              { return a.pagesPerSecond() < b.pagesPerSecond(); });
+    return runs[runs.size() / 2];
+}
+
+static void printPerfHeader(const std::string& title)
+{
+    std::cout << "\n--- " << title << " ---\n"
+              << std::setw(8) << "threads" << std::setw(9) << "handles"
+              << std::setw(7) << "conns" << std::setw(8) << "pages"
+              << std::setw(9) << "secs" << std::setw(10) << "pages/s"
+              << std::setw(7) << "peak" << std::setw(12) << "/100conns"
+              << "   failures (timeout/http/other)\n";
+}
+
+static void printPerfRow(std::size_t threads, std::size_t handles, const perf_result& r)
+{
+    const std::size_t conns = threads * handles;
+
+    std::cout << std::setw(8) << threads << std::setw(9) << handles << std::setw(7) << conns;
+
+    if (r.skipped)
+    {
+        std::cout << "   skipped: " << r.note << '\n';
+        return;
+    }
+
+    const double pps = r.pagesPerSecond();
+    std::cout << std::setw(8) << r.pages
+              << std::setw(9) << std::fixed << std::setprecision(2) << r.seconds
+              << std::setw(10) << std::setprecision(1) << pps
+              << std::setw(7) << r.peakConnections
+              << std::setw(12) << std::setprecision(1) << (conns ? pps * 100.0 / conns : 0.0)
+              << "   " << r.timeouts << '/' << r.http << '/' << r.other;
+
+    if (!r.finished)
+        std::cout << "   (TIMED OUT)";
+    else if (!r.valid())
+        std::cout << "   (too many failures, not ranked)";
+
+    std::cout << '\n' << std::flush;
+}
+
+// Prints the winners of a set of runs. "Middle ground" = the fewest connections that
+// still reach 90% of the fastest run, i.e. where adding more stops paying off.
+static void printPerfSummary(const std::string& label, const std::vector<perf_point>& points)
+{
+    std::vector<perf_point> ok;
+    for (const auto& p : points)
+        if (p.res.valid()) ok.push_back(p);
+
+    if (ok.empty())
+    {
+        std::cout << "  " << label << ": no valid runs\n";
+        return;
+    }
+
+    const auto describe = [](const perf_point& p)
+    {
+        std::ostringstream s;
+        s << p.threads << " thread(s) x " << p.handles << " handles = " << p.conns()
+          << " connections, " << std::fixed << std::setprecision(1)
+          << p.res.pagesPerSecond() << " pages/s";
+        return s.str();
+    };
+
+    const perf_point* fastest = &ok[0];
+    for (const auto& p : ok)
+        if (p.res.pagesPerSecond() > fastest->res.pagesPerSecond())
+            fastest = &p;
+    const double best = fastest->res.pagesPerSecond();
+
+    const perf_point* middle = nullptr;     // fewest connections within 90% of the best
+    const perf_point* efficient = nullptr;  // most pages/s per connection, among runs >= 50% of the best
+    for (const auto& p : ok)
+    {
+        const double pps = p.res.pagesPerSecond();
+
+        if (pps >= 0.9 * best &&
+            (!middle || p.conns() < middle->conns() ||
+             (p.conns() == middle->conns() && pps > middle->res.pagesPerSecond())))
+            middle = &p;
+
+        if (pps >= 0.5 * best &&
+            (!efficient || pps / p.conns() > efficient->res.pagesPerSecond() / efficient->conns()))
+            efficient = &p;
+    }
+
+    std::cout << "  " << label << '\n'
+              << "    fastest       : " << describe(*fastest) << '\n'
+              << "    middle ground : " << describe(*middle)
+              << "   (fewest connections within 90% of the fastest)\n"
+              << "    most efficient: " << describe(*efficient)
+              << "   (best pages/s per connection, at least half the top speed)\n";
+
+    std::vector<perf_point> ranked = ok;
+    std::sort(ranked.begin(), ranked.end(),
+              [](const perf_point& a, const perf_point& b)
+              { return a.res.pagesPerSecond() > b.res.pagesPerSecond(); });
+
+    std::cout << "    top 5         :";
+    for (std::size_t i = 0; i < ranked.size() && i < 5; ++i)
+        std::cout << (i ? "  |  " : " ") << ranked[i].threads << 'x' << ranked[i].handles
+                  << " " << std::fixed << std::setprecision(0)
+                  << ranked[i].res.pagesPerSecond() << "/s";
+    std::cout << '\n';
+}
+
+static void runPerfMode(bool full, const perf_options& opt,
+                        const std::vector<perf_group>& groups)
+{
+    std::cout << "\n==================== "
+              << (full ? "FULL CRAWLER (manager + workers + database)"
+                       : "WORKERS ONLY (download + hash + parse + compress, no database)")
+              << " ====================\n";
+
+    // the same (threads, handles) pair can appear in several groups: measure it once
+    std::map<std::pair<std::size_t, std::size_t>, perf_result> cache;
+    const long long fds = fileDescriptorLimit();
+
+    for (const auto& group : groups)
+    {
+        printPerfHeader(group.title);
+        std::vector<perf_point> points;
+
+        for (const auto& config : group.configs)
+        {
+            const std::size_t threads = config.first, handles = config.second;
+            const std::size_t conns = threads * handles;
+
+            auto it = cache.find(config);
+            if (it == cache.end())
+            {
+                perf_result res;
+
+                if (conns > opt.maxConns)
+                {
+                    res.skipped = true;
+                    res.note = "above --perf-max-conns=" + std::to_string(opt.maxConns);
+                }
+                else if (2LL * static_cast<long long>(conns) + 300 > fds)
+                {
+                    res.skipped = true;
+                    res.note = "needs about " + std::to_string(2 * conns + 300) +
+                               " file descriptors, the limit is " + std::to_string(fds);
+                }
+                else
+                {
+                    res = measure(full, threads, handles, opt);
+                }
+
+                it = cache.emplace(config, res).first;
+            }
+
+            printPerfRow(threads, handles, it->second);
+            points.push_back({threads, handles, it->second});
+        }
+
+        printPerfSummary("Result", points);
+    }
+
+    std::vector<perf_point> everything;
+    for (const auto& entry : cache)
+        if (!entry.second.skipped)
+            everything.push_back({entry.first.first, entry.first.second, entry.second});
+
+    std::cout << "\n--- Overall, every config above ---\n";
+    printPerfSummary("Result", everything);
+}
+
+static void runPerf(const perf_options& opt)
+{
+    const std::vector<perf_group> groups = perfGroups(opt.set);
+
+    std::cout << "Throughput sweep: simulated server latency " << opt.latencyMs
+              << " ms, at least " << opt.pages << " pages per run (more for big configs), "
+              << opt.runs << " run(s) per config.\n"
+              << "threads = crawler workers, handles = concurrent downloads per worker,\n"
+              << "conns = threads * handles, peak = most connections the server saw open at once\n"
+              << "(far below conns means the crawler could not keep its slots full),\n"
+              << "/100conns = pages/s per 100 connections (efficiency).\n"
+              << "The server shares this machine: compare configs with each other, not with the real internet.\n";
+
+    if (opt.mode == "worker" || opt.mode == "both")
+        runPerfMode(false, opt, groups);
+    if (opt.mode == "full" || opt.mode == "both")
+        runPerfMode(true, opt, groups);
 }
 
 // ============================================================
@@ -776,17 +1127,19 @@ static void initPlatform()
     signal(SIGPIPE, SIG_IGN);
     setenv("NO_PROXY", "127.0.0.1,localhost", 1);
     setenv("no_proxy", "127.0.0.1,localhost", 1);
-        rlimit rl{};
+
+    // every connection uses two descriptors in this process (crawler + test server),
+    // so ask for as many as the system allows
+    rlimit rl{};
     if (getrlimit(RLIMIT_NOFILE, &rl) == 0)
     {
 #ifdef __APPLE__
         rl.rlim_cur = std::min<rlim_t>(rl.rlim_max, 10240);
 #else
-        rl.rlim_cur = std::min<rlim_t>(rl.rlim_max, 16384);
+        rl.rlim_cur = std::min<rlim_t>(rl.rlim_max, 65536);
 #endif
         setrlimit(RLIMIT_NOFILE, &rl);
     }
-
 #endif
     curl_global_init(CURL_GLOBAL_DEFAULT);
 }
@@ -797,18 +1150,38 @@ static void initPlatform()
 
 int main(int argc, char** argv)
 {
-    bool runFunctional = true, runPerf = false;
-    int perfPages = 3000, latencyMs = 20;
+    bool runFunctional = true, runPerfSweep = false;
+    perf_options perf;
 
     for (int i = 1; i < argc; ++i)
     {
         const std::string a = argv[i];
-        if (a == "--perf")      { runPerf = true; runFunctional = false; }
-        else if (a == "--all")  { runPerf = true; runFunctional = true; }
-        else if (a.rfind("--perf-pages=", 0) == 0)
-            perfPages = std::atoi(a.c_str() + 13);
-        else if (a.rfind("--latency-ms=", 0) == 0)
-            latencyMs = std::atoi(a.c_str() + 13);
+
+        // "--name=value" -> value
+        const auto valueOf = [&](const std::string& prefix, std::string& out)
+        {
+            if (a.rfind(prefix, 0) != 0) return false;
+            out = a.substr(prefix.size());
+            return true;
+        };
+
+        std::string v;
+        if (a == "--perf")      { runPerfSweep = true; runFunctional = false; }
+        else if (a == "--all")  { runPerfSweep = true; runFunctional = true; }
+        else if (valueOf("--perf-pages=", v))     perf.pages = std::atoi(v.c_str());
+        else if (valueOf("--latency-ms=", v))     perf.latencyMs = std::atoi(v.c_str());
+        else if (valueOf("--perf-set=", v))       perf.set = v;
+        else if (valueOf("--perf-mode=", v))      perf.mode = v;
+        else if (valueOf("--perf-max-conns=", v)) perf.maxConns = static_cast<std::size_t>(std::atoll(v.c_str()));
+        else if (valueOf("--perf-runs=", v))      perf.runs = std::atoi(v.c_str());
+    }
+
+    if (perfGroups(perf.set).empty() ||
+        (perf.mode != "worker" && perf.mode != "full" && perf.mode != "both"))
+    {
+        std::cout << "bad option: --perf-set must be handles|threads|total|grid|all and "
+                     "--perf-mode must be worker|full|both\n";
+        return 2;
     }
 
     initPlatform();
@@ -1066,6 +1439,47 @@ int main(int argc, char** argv)
     }});
 
     // ========================================================
+    // classifyFailure (decides how the database treats a failed download)
+    // ========================================================
+
+    tests.push_back({"classifyFailure: HTTP statuses and curl errors map to the right kind", []() -> bool
+    {
+        // the server answered: the status decides
+        CHECK(classifyFailure(CURLE_OK, 404) == fail_kind::permanent);
+        CHECK(classifyFailure(CURLE_OK, 410) == fail_kind::permanent);
+
+        CHECK(classifyFailure(CURLE_OK, 429) == fail_kind::rate_limited);
+        CHECK(classifyFailure(CURLE_OK, 503) == fail_kind::rate_limited);
+
+        CHECK(classifyFailure(CURLE_OK, 401) == fail_kind::blocked);
+        CHECK(classifyFailure(CURLE_OK, 403) == fail_kind::blocked);
+
+        // anything else that is not a success is treated as temporary
+        CHECK(classifyFailure(CURLE_OK, 400) == fail_kind::normal);
+        CHECK(classifyFailure(CURLE_OK, 408) == fail_kind::normal);
+        CHECK(classifyFailure(CURLE_OK, 500) == fail_kind::normal);
+        CHECK(classifyFailure(CURLE_OK, 502) == fail_kind::normal);
+        CHECK(classifyFailure(CURLE_OK, 504) == fail_kind::normal);
+        // a 200 whose body could not be processed (empty body, compression failed)
+        CHECK(classifyFailure(CURLE_OK, 200) == fail_kind::normal);
+
+        // curl could not finish the download: these can never work
+        CHECK(classifyFailure(CURLE_TOO_MANY_REDIRECTS, 0) == fail_kind::permanent);
+        CHECK(classifyFailure(CURLE_FILESIZE_EXCEEDED, 0) == fail_kind::permanent);
+        CHECK(classifyFailure(CURLE_WRITE_ERROR, 200) == fail_kind::permanent);
+        CHECK(classifyFailure(CURLE_UNSUPPORTED_PROTOCOL, 0) == fail_kind::permanent);
+        CHECK(classifyFailure(CURLE_URL_MALFORMAT, 0) == fail_kind::permanent);
+
+        // network trouble: may work later
+        CHECK(classifyFailure(CURLE_OPERATION_TIMEDOUT, 0) == fail_kind::normal);
+        CHECK(classifyFailure(CURLE_COULDNT_CONNECT, 0) == fail_kind::normal);
+        CHECK(classifyFailure(CURLE_COULDNT_RESOLVE_HOST, 0) == fail_kind::normal);
+        CHECK(classifyFailure(CURLE_RECV_ERROR, 0) == fail_kind::normal);
+        CHECK(classifyFailure(CURLE_SSL_CONNECT_ERROR, 0) == fail_kind::normal);
+        return true;
+    }});
+
+    // ========================================================
     // crawler_worker (against the local server)
     // ========================================================
 
@@ -1139,6 +1553,56 @@ int main(int argc, char** argv)
         return true;
     }});
 
+    tests.push_back({"Worker: failed results carry the right failure kind", []() -> bool
+    {
+        test_server server(routes({
+            {"/e404", statusPage(404)}, {"/e410", statusPage(410)},
+            {"/e401", statusPage(401)}, {"/e403", statusPage(403)},
+            {"/e429", statusPage(429)}, {"/e503", statusPage(503)},
+            {"/e500", statusPage(500)},
+            {"/loop", redirectTo("/loop")},
+            {"/empty", okPage("")}}));
+
+        // nothing listens on this port: connection refused
+        const std::string refused = "http://127.0.0.1:" + std::to_string(unusedPort()) + "/x";
+
+        const std::vector<std::pair<std::string, fail_kind>> expected = {
+            {server.url("/e404"),  fail_kind::permanent},
+            {server.url("/e410"),  fail_kind::permanent},
+            {server.url("/e401"),  fail_kind::blocked},
+            {server.url("/e403"),  fail_kind::blocked},
+            {server.url("/e429"),  fail_kind::rate_limited},
+            {server.url("/e503"),  fail_kind::rate_limited},
+            {server.url("/e500"),  fail_kind::normal},
+            {server.url("/loop"),  fail_kind::permanent},     // redirect loop never ends
+            {server.url("/empty"), fail_kind::normal},        // 200 with an empty body
+            {refused,              fail_kind::normal}};
+
+        worker_fixture f(16);
+        CHECK(f.worker.start());
+        for (const auto& e : expected)
+            CHECK(f.worker.submit(e.first));
+
+        auto results = byUrl(collectResults(f.worker, expected.size(), 15s));
+        CHECK(results.size() == expected.size());
+
+        for (const auto& e : expected)
+        {
+            CHECK(results.count(e.first) == 1);
+            const crawl_result& r = results[e.first];
+            CHECK(r.page.html.empty());
+            if (r.page.kind != e.second)
+            {
+                std::cout << "    " << e.first << ": expected kind "
+                          << static_cast<int>(e.second) << ", got "
+                          << static_cast<int>(r.page.kind) << '\n';
+                return false;
+            }
+        }
+        f.worker.stop();
+        return true;
+    }});
+
     tests.push_back({"Worker: connection refused counts as fail_other", []() -> bool
     {
         const std::string url = "http://127.0.0.1:" + std::to_string(unusedPort()) + "/x";
@@ -1194,7 +1658,7 @@ int main(int argc, char** argv)
         return true;
     }});
 
-    tests.push_back({"Worker: slow server hits the download timeout (takes ~10 s)", []() -> bool
+    tests.push_back({"Worker: slow server hits the download timeout (takes ~70 s)", []() -> bool
     {
         test_server server(routes({{"/slow",
             okPage(makePage("Slow", {}), static_cast<int>((DOWNLOAD_TIMEOUT_SECONDS + 2) * 1000))}}));
@@ -1244,6 +1708,10 @@ int main(int argc, char** argv)
 
         CHECK(results[uOver].page.html.empty());       // rejected by Content-Length
         CHECK(results[uChunked].page.html.empty());    // aborted by the write callback
+
+        // a page that is too big will always be too big: both are permanent failures
+        CHECK(results[uOver].page.kind == fail_kind::permanent);
+        CHECK(results[uChunked].page.kind == fail_kind::permanent);
 
         CHECK(f.stats.successful_downloads.load() == 1);
         CHECK(f.stats.fail_other.load() == 2);
@@ -1414,10 +1882,11 @@ int main(int argc, char** argv)
             CHECK(site->hits(u.substr(u.find("/", 8))) == 1);
         }
 
-        const row_info br = rowOf(dbPath, broken);       // 404 -> retried then given up
+        // 404 is a permanent failure: tried once, then given up on the spot
+        const row_info br = rowOf(dbPath, broken);
         CHECK(br.exists && br.crawled == 1 && br.indexed == 1);
-        CHECK(br.failCount == MAX_CRAWL_FAILURES && br.htmlNull);
-        CHECK(site->hits("/broken") == MAX_CRAWL_FAILURES);
+        CHECK(br.failCount == 1 && br.htmlNull);
+        CHECK(site->hits("/broken") == 1);
 
         CHECK(edgeExists(dbPath, idx, a) && edgeExists(dbPath, idx, b));
         CHECK(edgeExists(dbPath, idx, broken));
@@ -1436,10 +1905,10 @@ int main(int argc, char** argv)
         const crawler_stats& s = run.engine.getStats();
         CHECK(s.successful_downloads.load() == 4);
         CHECK(s.pages_saved.load() == 4);
-        CHECK(s.failed_downloads.load() == 5);
-        CHECK(s.fail_http.load() == 5);
+        CHECK(s.failed_downloads.load() == 1);
+        CHECK(s.fail_http.load() == 1);
         CHECK(s.http_2xx.load() == 4);
-        CHECK(s.http_4xx.load() == 5);
+        CHECK(s.http_4xx.load() == 1);
         return true;
     }});
 
@@ -1456,7 +1925,7 @@ int main(int argc, char** argv)
             run.finish();
         }
         const int hitsAfterFirst = site->totalHits();
-        CHECK(hitsAfterFirst == 4 + MAX_CRAWL_FAILURES);
+        CHECK(hitsAfterFirst == 4 + 1);                  // 4 pages + the 404, fetched once
 
         {
             crawl_run run(dbPath, crawlConfig(1, 8, 4));
@@ -1466,6 +1935,59 @@ int main(int argc, char** argv)
             run.finish();
         }
         CHECK(site->totalHits() == hitsAfterFirst);
+        return true;
+    }});
+
+    tests.push_back({"Crawler: failed URLs wait for retryAfter instead of being retried", []() -> bool
+    {
+        test_server server(routes({
+            {"/gone",    statusPage(404)},      // permanent: retired on the first failure
+            {"/limited", statusPage(503)},      // rate limited: first wait is at least 5 minutes
+            {"/blocked", statusPage(403)},      // blocked: first wait is 5 minutes
+            {"/broken",  statusPage(500)}}));   // normal: first wait is about 1 minute
+        const std::string dbPath = freshDb("backoff.db");
+
+        const std::string gone = server.url("/gone"), limited = server.url("/limited"),
+                          blocked = server.url("/blocked"), broken = server.url("/broken");
+
+        crawl_run run(dbPath, crawlConfig(1, 4, 10));
+        CHECK(run.db.addSeedUrls({gone, limited, blocked, broken}));
+        run.start();
+
+        // wait until all four failures are written to the database
+        CHECK(waitUntil([&]
+        {
+            try { return scalarAt(dbPath, "SELECT COUNT(*) FROM frontier WHERE failCount > 0") == 4; }
+            catch (const std::exception&) { return false; }
+        }, 15s, 20ms));
+
+        // a crawler that retries at once would hit them again within this time
+        std::this_thread::sleep_for(700ms);
+        run.finish();
+
+        CHECK(server.hits("/gone") == 1);
+        CHECK(server.hits("/limited") == 1);
+        CHECK(server.hits("/blocked") == 1);
+        CHECK(server.hits("/broken") == 1);
+
+        const long long now = unixNow();
+
+        const row_info rGone = rowOf(dbPath, gone);
+        CHECK(rGone.crawled == 1 && rGone.indexed == 1 && rGone.failCount == 1);   // retired
+
+        // the waits are checked with some room: jitter adds up to 20%, and a few
+        // seconds have passed between the database write and this check
+        const row_info rLimited = rowOf(dbPath, limited);
+        CHECK(rLimited.crawled == 0 && rLimited.failCount == 1);
+        CHECK(rLimited.retryAfter - now >= 280 && rLimited.retryAfter - now <= 365);
+
+        const row_info rBlocked = rowOf(dbPath, blocked);
+        CHECK(rBlocked.crawled == 0 && rBlocked.failCount == 1);
+        CHECK(rBlocked.retryAfter - now >= 280 && rBlocked.retryAfter - now <= 365);
+
+        const row_info rBroken = rowOf(dbPath, broken);
+        CHECK(rBroken.crawled == 0 && rBroken.failCount == 1);
+        CHECK(rBroken.retryAfter - now >= 40 && rBroken.retryAfter - now <= 75);
         return true;
     }});
 
@@ -1649,8 +2171,8 @@ int main(int argc, char** argv)
                   << "\nTotal:  " << passed + failed << '\n';
     }
 
-    if (runPerf)
-        runPerfMatrix(perfPages, latencyMs);
+    if (runPerfSweep)
+        runPerf(perf);
 
     curl_global_cleanup();
     return failed == 0 ? 0 : 1;

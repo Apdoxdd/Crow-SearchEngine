@@ -12,6 +12,10 @@ CREATE TABLE IF NOT EXISTS frontier (
 		CHECK (isIndexed IN (0, 1)),
 	failCount INTEGER NOT NULL DEFAULT 0,
 
+	-- unix seconds: the url must not be handed to the crawler before this time
+	-- 0 = no wait. set by a failed crawl, reset to 0 by a successful one
+	retryAfter INTEGER NOT NULL DEFAULT 0,
+
 	html BLOB,
 	contentHash BLOB
 
@@ -51,8 +55,12 @@ ON page_links(target_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_frontier_contenthash
 ON frontier(contentHash);
 
+-- the crawl queue: best urls first, and only the ones whose wait is over.
+-- id is listed explicitly before retryAfter so the index already yields
+-- "frequency DESC, id" (the query's ORDER BY) and retryAfter is checked
+-- inside the index without reading the table row
 CREATE INDEX IF NOT EXISTS idx_frontier_queue
-ON frontier(frequency DESC) WHERE isCrawled = 0;
+ON frontier(frequency DESC, id, retryAfter) WHERE isCrawled = 0;
 
 CREATE INDEX IF NOT EXISTS idx_frontier_index_queue
 ON frontier(id) WHERE isCrawled = 1 AND isIndexed = 0;

@@ -19,7 +19,7 @@
 namespace
 {
     // how often PageRank is recomputed over the whole link graph
-    constexpr auto PAGERANK_INTERVAL = std::chrono::seconds(60);
+    constexpr auto PAGERANK_INTERVAL = std::chrono::seconds(180);
 
     // how often the query engine reloads the document metadata, so pages the
     // indexer finished in the background become searchable
@@ -47,8 +47,8 @@ int main()
     auto crawlerDb = std::make_unique<database>(db_path, schema_path);
 
     crawler_config config;
-    config.worker_count = 1;
-    config.max_concurrent_downloads_per_worker = 300;
+    config.worker_count = 2;
+    config.max_concurrent_downloads_per_worker = 200;
     config.database_batch_size = 500;
     config.stats_every_pages = 1000;
     config.stats_interval = std::chrono::seconds(60);
