@@ -48,6 +48,7 @@ set(SQLITECPP_RUN_CPPLINT OFF CACHE BOOL "" FORCE)
 set(SQLITECPP_RUN_CPPCHECK OFF CACHE BOOL "" FORCE)
 set(SQLITECPP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(SQLITECPP_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(SQLITE_ENABLE_DBSTAT_VTAB ON CACHE BOOL "" FORCE)
 add_subdirectory(third-party/sqlite-cpp EXCLUDE_FROM_ALL)
 
 # snowball (stemmer)
@@ -118,6 +119,18 @@ target_include_directories(crow PRIVATE
 if(BUILD_TESTS)
 
     enable_testing()
+    
+    # --------------------------------------------------------
+    # Database - size report
+    # --------------------------------------------------------
+
+    add_executable(db_size_test
+        tests/db/db_size_test.cpp
+    )
+
+    target_link_libraries(db_size_test PRIVATE
+        SQLiteCpp
+    )
 
     # --------------------------------------------------------
     # Database - Crawler Tests
@@ -148,6 +161,31 @@ if(BUILD_TESTS)
     # --------------------------------------------------------
     # Indexer Tests
     # --------------------------------------------------------
+
+
+    #real_pages_test
+    add_executable(real_pages_test
+        tests/indexer/real_pages_test.cpp
+        src/indexer/HTML_Parser.cpp
+        src/indexer/tokenizer.cpp
+        src/indexer/stemmer.cpp
+        src/indexer/Normalizer.cpp
+        src/indexer/indexer.cpp
+        db/database.cpp
+    )
+
+    target_link_libraries(real_pages_test PRIVATE
+        LibXml2::LibXml2
+        Snowball::libstemmer
+        ZLIB::ZLIB
+        SQLiteCpp
+    )
+
+    target_include_directories(real_pages_test PRIVATE
+        ${CMAKE_SOURCE_DIR}/src/indexer
+        ${CMAKE_SOURCE_DIR}/db
+    )
+    
 
     #html_parser_test
     add_executable(html_parser_test
