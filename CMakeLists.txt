@@ -12,6 +12,8 @@ include_directories(${CMAKE_SOURCE_DIR}/src/ranker)
 
 if(MSVC)
   add_compile_options(/utf-8)
+  add_compile_definitions($<$<COMPILE_LANGUAGE:CXX>:NOMINMAX>
+                          $<$<COMPILE_LANGUAGE:CXX>:WIN32_LEAN_AND_MEAN>)
 endif()
 
 if(NOT CMAKE_BUILD_TYPE)
