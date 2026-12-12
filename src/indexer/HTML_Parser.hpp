@@ -6,7 +6,29 @@
 #include <libxml/HTMLparser.h>
 #include <libxml/tree.h>
 #include <string>
+#include <string_view>
 
+enum class EncodingSource
+{
+    UTF8_BOM,
+    HTML_META,
+    UTF8_VALIDATION,
+    UNKNOWN
+};
+
+struct EncodingResult
+{
+    std::string name;
+    EncodingSource source = EncodingSource::UNKNOWN;
+
+    bool found() const
+    {
+        return source != EncodingSource::UNKNOWN;
+    }
+};
+
+// Detect the encoding of an HTML document.
+//EncodingResult detect_html_encoding(std::string_view html);
 
 void extract_html_sections(
     const std::string& html,
