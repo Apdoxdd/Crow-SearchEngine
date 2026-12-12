@@ -849,6 +849,14 @@ struct crawler_worker::implementation
     // --------------------------------------------------------
     // Download completion
     // --------------------------------------------------------
+    
+        static std::string hostOf(const std::string& u)
+    {
+        const size_t s = u.find("://");
+        const size_t b = (s == std::string::npos) ? 0 : s + 3;
+        const size_t e = u.find('/', b);
+        return u.substr(b, e == std::string::npos ? std::string::npos : e - b);
+    }
 
     void completeTask(download_task& task, CURLcode result)
     {
@@ -938,6 +946,17 @@ struct crawler_worker::implementation
                 stats.fail_http.fetch_add(1, std::memory_order_relaxed);
             else
                 stats.fail_other.fetch_add(1, std::memory_order_relaxed);
+
+                {
+                std::lock_guard<std::mutex> lock(stats.detail_mutex);
+                if (result != CURLE_OK)
+                    ++stats.fail_codes[static_cast<int>(result)];
+                else if (!http_ok)
+                {
+                    ++stats.http_status[http_status];
+                    ++stats.http_host[hostOf(task.url)];
+                }
+            }
 
             crawl_result.page.url = task.url;
 

@@ -536,6 +536,18 @@ struct crawler::implementation
              << '\n';
 
         std::cout << line.str();
+                {
+            std::lock_guard<std::mutex> lock(stats.detail_mutex);
+            for (const auto& [code, n] : stats.fail_codes)
+                std::cout << "  code " << code << " "
+                          << curl_easy_strerror(static_cast<CURLcode>(code))
+                          << ": " << n << '\n';
+            for (const auto& [st, n] : stats.http_status)
+                std::cout << "  http " << st << ": " << n << '\n';
+            for (const auto& [h, n] : stats.http_host)
+                if (n > 50)
+                    std::cout << "  host " << h << ": " << n << '\n';
+        }
 
         last_reported_successes = successful;
         last_stats_report = now;

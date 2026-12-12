@@ -81,6 +81,12 @@ struct crawler_stats
     std::atomic<std::uint64_t> fail_http{0};
     std::atomic<std::uint64_t> fail_other{0};
 
+    // Detailed failure breakdown (guarded by detail_mutex).
+    std::mutex detail_mutex;
+    std::map<int, std::uint64_t>         fail_codes;   // CURLcode -> count
+    std::map<long, std::uint64_t>        http_status;  // non-2xx status -> count
+    std::map<std::string, std::uint64_t> http_host;    // host -> non-2xx count
+
     // Timing.
     std::chrono::steady_clock::time_point start_time;
 };
