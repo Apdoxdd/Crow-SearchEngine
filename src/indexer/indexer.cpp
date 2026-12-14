@@ -32,7 +32,7 @@ indexer::posting_map indexer::index_page(indexed_page &page)
     // and we have the tokens stemmed and normalized
     std::vector<token> tokens = normalizer.normalize(page.content);
     normalizer.clean_whitespace(title);
-    //page.title = title ; //commented until the db add it to the struct
+    page.title = title ; //commented until the db add it to the struct
     page.token_count = tokens.size();
 
     for (auto &t : tokens)
