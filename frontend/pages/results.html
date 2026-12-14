@@ -1,0 +1,50 @@
+
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Search Results - Crow</title>
+
+    <link rel="stylesheet" href="../css/base.css">
+
+    <script src="../js/api.js" defer></script>
+    <script src="../js/results.js" defer></script>
+</head>
+
+<body>
+
+    <main class="container">
+
+        <h1>Crow Search Engine</h1>
+
+        <!-- Search again -->
+        <form id="search-form">
+
+            <input
+                type="text"
+                id="query-input"
+                placeholder="Search again..."
+                required
+                autocomplete="off"
+            >
+
+            <button type="submit">
+                Search
+            </button>
+
+        </form>
+
+        <section id="results-section">
+
+            <p id="search-status"></p>
+
+            <div id="results-container"></div>
+
+        </section>
+
+    </main>
+
+</body>
+</html>

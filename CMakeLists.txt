@@ -78,6 +78,11 @@ set(WEBVIEW_BUILD_STATIC_LIBRARY OFF CACHE BOOL "" FORCE)
 add_subdirectory(third-party/webview)
 
 
+# nlohmann-json                            <- add from here
+set(JSON_BuildTests OFF CACHE INTERNAL "")
+set(JSON_Install OFF CACHE INTERNAL "")
+add_subdirectory(third-party/nlohmann-json EXCLUDE_FROM_ALL)
+
 
 
 
@@ -119,6 +124,7 @@ target_link_libraries(crow PRIVATE
     ZLIB::ZLIB
     Threads::Threads
     webview::core
+    nlohmann_json::nlohmann_json
 )
 
 target_include_directories(crow PRIVATE

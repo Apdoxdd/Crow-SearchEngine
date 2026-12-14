@@ -1,0 +1,71 @@
+
+* {
+    box-sizing: border-box;
+}
+
+body {
+    margin: 0;
+    padding: 30px;
+
+    font-family: Arial, sans-serif;
+    color: #222;
+    background: #fff;
+}
+
+.container {
+    max-width: 900px;
+    margin: 50px auto;
+}
+
+h1 {
+    margin-bottom: 30px;
+}
+
+form {
+    display: flex;
+    gap: 10px;
+    width: 100%;
+}
+
+input {
+    flex: 1;
+    min-width: 0;
+    padding: 12px;
+
+    font-size: 16px;
+}
+
+button {
+    padding: 12px 24px;
+    font-size: 16px;
+    cursor: pointer;
+}
+
+#results-section {
+    margin-top: 30px;
+}
+
+.result-card {
+    margin-bottom: 20px;
+    padding: 15px;
+    border: 1px solid #ccc;
+}
+
+.result-card h3 {
+    margin: 0 0 8px;
+}
+
+.result-card a {
+    color: #174ea6;
+}
+
+.result-url {
+    color: #198038;
+    font-size: 14px;
+    overflow-wrap: anywhere;
+}
+
+.result-score {
+    color: #777;
+    font-size: 12px;
+}
