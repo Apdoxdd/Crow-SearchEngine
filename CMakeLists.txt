@@ -109,6 +109,9 @@ add_executable(crow
 
     src/ranker/ranker.cpp
     src/ranker/pageranker.cpp
+    app/webview/webview_app.cpp
+
+    app/webview/bindings.cpp
 )
 
 target_compile_definitions(crow PRIVATE
@@ -133,6 +136,7 @@ target_include_directories(crow PRIVATE
     ${CMAKE_SOURCE_DIR}/src/ranker
     ${CMAKE_SOURCE_DIR}/db
     ${CMAKE_SOURCE_DIR}/src/engine
+    ${CMAKE_SOURCE_DIR}/app/webview
 )
 
 # ============================================================
