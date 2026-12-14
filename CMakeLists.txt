@@ -90,7 +90,7 @@ configure_file(
 
 add_executable(crow
     src/main.cpp
-
+    src/engine/engine.cpp
     db/database.cpp
 
     src/crawler/crawler.cpp
@@ -126,6 +126,7 @@ target_include_directories(crow PRIVATE
     ${CMAKE_SOURCE_DIR}/src/crawler
     ${CMAKE_SOURCE_DIR}/src/ranker
     ${CMAKE_SOURCE_DIR}/db
+    ${CMAKE_SOURCE_DIR}/src/engine
 )
 
 # ============================================================
