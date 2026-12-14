@@ -151,6 +151,8 @@ struct crawler::implementation
     clock::time_point last_stats_report{};
 
     std::uint64_t last_reported_successes = 0;
+    std::uint64_t last_reported_parse_calls = 0;
+    std::uint64_t last_reported_parse_ns = 0;
 
     // --------------------------------------------------------
     // Configuration validation
@@ -509,12 +511,13 @@ struct crawler::implementation
                                      "60 s";
 
         // Same metric as your version: cumulative successes / minutes since start.
-        const double total_seconds =
-            std::chrono::duration<double>(now - stats.start_time).count();
+        //const double total_seconds =
+        //    std::chrono::duration<double>(now - stats.start_time).count();
 
-        const double mins = std::max(total_seconds, 1e-9) / 60.0;
-        const double pages_per_min = successful / mins;
-
+        //const double mins = std::max(total_seconds, 1e-9) / 60.0;
+        //const double pages_per_min = successful / mins;
+        
+        /*
         const std::uint64_t parse_calls =
             stats.parse_calls.load(std::memory_order_relaxed);
 
@@ -523,6 +526,29 @@ struct crawler::implementation
 
         const double ms_per_page =
             parse_calls ? parse_seconds * 1000.0 / parse_calls : 0.0;
+        */
+
+        //now it should be (inshaallah) non-cumulative 
+        const double total_seconds =
+            std::chrono::duration<double>(now - last_stats_report).count();
+        const double mins = 
+            std::max(total_seconds, 1e-9) / 60.0;
+        const double pages_per_min = 
+            successes_since_report / mins;
+
+        
+        const std::uint64_t parse_calls_total =
+            stats.parse_calls.load(std::memory_order_relaxed);
+        const std::uint64_t parse_ns_total =
+            stats.parse_nanoseconds.load(std::memory_order_relaxed);
+
+        const std::uint64_t parse_calls = parse_calls_total - last_reported_parse_calls;
+        const double parse_seconds = (parse_ns_total - last_reported_parse_ns) / 1e9;
+        const double ms_per_page =
+            parse_calls ? parse_seconds * 1000.0 / parse_calls : 0.0;
+
+        last_reported_parse_calls = parse_calls_total;
+        last_reported_parse_ns = parse_ns_total;
 
         std::ostringstream line;
         line << std::fixed << std::setprecision(1)
@@ -549,7 +575,7 @@ struct crawler::implementation
                     std::cout << "  host " << h << ": " << n << '\n';
         }
 
-        last_reported_successes = successful;
+        last_reported_successes = successful; 
         last_stats_report = now;
     }
 
