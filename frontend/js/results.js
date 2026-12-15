@@ -1,27 +1,34 @@
+const PAGE_SIZE = 5;
 
 const searchForm = document.getElementById("search-form");
 const queryInput = document.getElementById("query-input");
 
-const resultsContainer =
-    document.getElementById("results-container");
+const resultsContainer = document.getElementById("results-container");
+const searchStatus = document.getElementById("search-status");
+const pagerElement = document.getElementById("pager");
 
-const searchStatus =
-    document.getElementById("search-status");
+let allResults = [];
+let currentPage = 1;
+let elapsedSeconds = "0.00";
+let latestSearchId = 0;
 
+
+// ---------- Start-up ----------
 
 // Read the query passed from the Home page.
-const params = new URLSearchParams(window.location.search);
-
-const initialQuery = params.get("q") || "";
+const initialQuery =
+    new URLSearchParams(window.location.search).get("q") || "";
 
 queryInput.value = initialQuery;
 
-
-// Search when the page first opens.
 if (initialQuery.trim()) {
     performSearch(initialQuery);
+} else {
+    showNotice("Type a query to search.");
 }
 
+
+// ---------- Events ----------
 
 // Search again when the user submits the form.
 searchForm.addEventListener("submit", (event) => {
@@ -35,83 +42,119 @@ searchForm.addEventListener("submit", (event) => {
     }
 
     // Update the URL without reloading the page.
-    const newUrl =
-        `results.html?q=${encodeURIComponent(query)}`;
-
-    window.history.pushState({}, "", newUrl);
+    window.history.pushState(
+        {}, "", `results.html?q=${encodeURIComponent(query)}`
+    );
 
     performSearch(query);
-
 });
 
 
+// Back / Forward: run the search that matches the URL.
+window.addEventListener("popstate", () => {
+
+    const query =
+        new URLSearchParams(window.location.search).get("q") || "";
+
+    queryInput.value = query;
+
+    if (query.trim()) {
+        performSearch(query);
+    } else {
+        showNotice("Type a query to search.");
+    }
+});
+
+
+// ---------- Searching ----------
+
 async function performSearch(query) {
 
-    resultsContainer.replaceChildren();
+    const searchId = ++latestSearchId;
+    const started = performance.now();
 
-    searchStatus.textContent = "Searching...";
+    document.title = `${query} - Crow`;
+
+    resultsContainer.replaceChildren();
+    searchStatus.textContent = "";
+    pagerElement.hidden = true;
+
+    showNotice("Searching...");
 
     try {
 
         const response = await window.CrowAPI.search(query);
 
+        // A newer search has started: drop this answer.
+        if (searchId !== latestSearchId) {
+            return;
+        }
+
         if (!response.success) {
             throw new Error(response.error || "Search failed.");
         }
 
-        renderResults(response.results);
+        elapsedSeconds = ((performance.now() - started) / 1000).toFixed(2);
+        allResults = response.results || [];
+
+        if (allResults.length === 0) {
+            showNotice("No results found.");
+            return;
+        }
+
+        showPage(1);
 
     }
     catch (error) {
 
-        searchStatus.textContent = error.message;
+        if (searchId !== latestSearchId) {
+            return;
+        }
 
+        showNotice(error.message);
     }
-
 }
 
 
-function renderResults(results) {
+// ---------- Rendering ----------
 
-    resultsContainer.replaceChildren();
+// Show a single message in place of the results.
+function showNotice(message) {
 
-    if (!results || results.length === 0) {
+    const notice = document.createElement("div");
+    notice.className = "notice box";
+    notice.textContent = message;
 
-        searchStatus.textContent = "No results found.";
+    resultsContainer.replaceChildren(notice);
 
-        return;
-    }
+    searchStatus.textContent = "";
+    pagerElement.hidden = true;
+}
+
+
+function showPage(page) {
+
+    const pageCount = Math.ceil(allResults.length / PAGE_SIZE);
+
+    currentPage = Math.min(Math.max(page, 1), pageCount);
+
+    const start = (currentPage - 1) * PAGE_SIZE;
+    const slice = allResults.slice(start, start + PAGE_SIZE);
+
+    resultsContainer.replaceChildren(
+        ...slice.map((result) => window.CrowResultCard.create(result))
+    );
+
+    const count = allResults.length;
 
     searchStatus.textContent =
-        `Found ${results.length} results.`;
+        `${count} ${count === 1 ? "result" : "results"} (${elapsedSeconds} seconds)`;
 
-    results.forEach((result) => {
-
-        const card = document.createElement("article");
-        card.className = "result-card";
-
-        const title = document.createElement("h3");
-
-        const link = document.createElement("a");
-        link.textContent = result.title || result.url;
-        link.href = result.url;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-
-        title.appendChild(link);
-
-        const url = document.createElement("p");
-        url.className = "result-url";
-        url.textContent = result.url;
-
-        const score = document.createElement("p");
-        score.className = "result-score";
-        score.textContent = `Score: ${result.score}`;
-
-        card.append(title, url, score);
-
-        resultsContainer.appendChild(card);
-
+    window.CrowPager.render(pagerElement, {
+        page: currentPage,
+        pageCount: pageCount,
+        onChange: showPage
     });
 
+    window.scrollTo(0, 0);
 }

@@ -1,0 +1,147 @@
+/* ==========================================================
+   layout.css  -  menu bar, desktop icons, status bar, icon slots
+   Shared by every page.
+   ========================================================== */
+
+:root {
+    --icons-gutter: 96px;   /* space reserved on the right for desktop icons */
+}
+
+/* ---------- Icon slots (sizes + loaded state) ----------
+   js/components/icon.js creates <span class="icon-slot"><img></span>.
+   If the file is missing the img is removed and the bordered box stays
+   as a placeholder. When the file loads, the box styling disappears. */
+.icon-slot img {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+.icon-slot.is-loaded {
+    border: 0;
+    background: transparent;
+}
+.icon-slot--sm { width: 16px; height: 16px; }
+.icon-slot--lg { width: 40px; height: 40px; }
+
+/* ---------- Page area between menu bar and footer ---------- */
+.desktop {
+    min-height: 100%;
+    padding:
+        calc(var(--menubar-height) + var(--space-5))
+        var(--icons-gutter)
+        calc(var(--footer-height) + var(--space-5))
+        var(--space-5);
+}
+
+/* ---------- Menu bar ---------- */
+.menubar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 100;
+
+    display: flex;
+    align-items: center;
+    height: var(--menubar-height);
+    padding: 0 var(--space-3);
+
+    background: var(--paper);
+    border-bottom: var(--border);
+    user-select: none;
+}
+
+.menubar__apple,
+.menubar__item {
+    display: flex;
+    align-items: center;
+    height: 100%;
+    padding: 0 var(--space-3);
+
+    border: 0;
+    background: transparent;
+    font-size: var(--text-md);
+    font-weight: 600;
+}
+
+.menubar__apple {
+    padding: 0 var(--space-2);
+}
+
+.menubar__apple:hover,
+.menubar__item:hover {
+    background: var(--ink);
+    color: var(--paper);
+}
+
+.menubar__clock {
+    margin-left: auto;
+    padding: 0 var(--space-2);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Desktop icons (right edge) ---------- */
+.desk-icons {
+    position: fixed;
+    right: var(--space-3);
+    bottom: calc(var(--footer-height) + var(--space-4));
+    z-index: 50;
+
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-4);
+    width: 80px;
+    user-select: none;
+}
+
+.desk-icon {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-1);
+    width: 100%;
+    padding: var(--space-1);
+
+    border: 0;
+    background: transparent;
+    font-size: var(--text-sm);
+    text-align: center;
+}
+
+.desk-icon__label {
+    padding: 0 var(--space-1);
+}
+
+/* Classic Mac: selected icon gets an inverted label. */
+.desk-icon.is-selected .desk-icon__label {
+    background: var(--ink);
+    color: var(--paper);
+}
+
+/* ---------- Status bar (footer) ---------- */
+.statusbar {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 100;
+
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: var(--footer-height);
+    padding: 0 var(--space-4);
+
+    background: var(--paper);
+    border-top: var(--border);
+    font-size: var(--text-sm);
+    user-select: none;
+}
+
+.statusbar__icons {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+}

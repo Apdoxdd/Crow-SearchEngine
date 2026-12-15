@@ -1,0 +1,113 @@
+/* ==========================================================
+   results.css  -  results page layout only
+   ========================================================== */
+
+/* ---------- Header / logo ---------- */
+.results-header {
+    display: flex;
+    justify-content: center;
+    padding: var(--space-3) 0 var(--space-5);
+}
+
+.results-logo {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-3);
+    text-decoration: none;
+}
+
+.results-logo:hover {
+    background: transparent;
+    color: inherit;
+}
+
+.results-logo__text {
+    font-family: var(--font-display);
+    font-size: 64px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    line-height: 1;
+}
+
+/* ---------- Search bar on this page ---------- */
+.results .searchbar--results {
+    max-width: 640px;
+}
+
+/* ---------- Results column ---------- */
+.results-wrap {
+    max-width: 840px;
+    margin: var(--space-5) auto 0;
+}
+
+.results-status {
+    margin-bottom: var(--space-3);
+    font-size: var(--text-sm);
+}
+
+/* ---------- Result card (built by js/components/result-card.js) ---------- */
+.result-card {
+    margin-bottom: var(--space-4);
+    padding: var(--space-3) var(--space-4);
+}
+
+.result-card__title {
+    font-size: var(--text-xl);
+    font-weight: 700;
+    line-height: 1.2;
+}
+
+.result-card__url {
+    margin-top: 2px;
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+}
+
+.result-card__desc {
+    margin-top: var(--space-1);
+    font-size: var(--text-md);
+}
+
+/* ---------- Message box (searching, errors, no results) ---------- */
+.notice {
+    padding: var(--space-4);
+    text-align: center;
+}
+
+/* ---------- Pager (built by js/components/pager.js) ---------- */
+.pager {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: var(--space-4);
+    margin-top: var(--space-5);
+}
+
+.pager[hidden] {
+    display: none;
+}
+
+.pager__link {
+    padding: 2px var(--space-1);
+    border: 0;
+    background: transparent;
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 3px;
+}
+
+.pager__link:hover:not([disabled]) {
+    background: var(--ink);
+    color: var(--paper);
+}
+
+.pager__link[disabled] {
+    text-decoration: none;
+    opacity: 0.4;
+    cursor: default;
+}
+
+.pager__current {
+    font-weight: 700;
+}

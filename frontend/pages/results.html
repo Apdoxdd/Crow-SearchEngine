@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
 
@@ -8,43 +7,54 @@
     <title>Search Results - Crow</title>
 
     <link rel="stylesheet" href="../css/base.css">
+    <link rel="stylesheet" href="../css/layout.css">
+    <link rel="stylesheet" href="../css/components.css">
+    <link rel="stylesheet" href="../css/results.css">
 
+    <!-- Load order matters: icon.js first; components before results.js -->
+    <script src="../js/components/icon.js" defer></script>
+    <script src="../js/components/menubar.js" defer></script>
+    <script src="../js/components/search-bar.js" defer></script>
+    <script src="../js/components/result-card.js" defer></script>
+    <script src="../js/components/pager.js" defer></script>
     <script src="../js/api.js" defer></script>
     <script src="../js/results.js" defer></script>
 </head>
 
 <body>
 
-    <main class="container">
+    <div id="menubar" class="menubar"
+         data-menus="File,Edit,Search,View,Special,Window,Help"></div>
 
-        <h1>Crow Search Engine</h1>
+    <main class="desktop results">
+
+        <!-- Logo: click to go back to the home page -->
+        <header class="results-header">
+            <a class="results-logo" href="home.html" aria-label="Ctrl F home">
+                <span class="results-logo__text">Ctrl F</span>
+                <span data-icon="mac-face" data-size="xl"></span>
+            </a>
+        </header>
 
         <!-- Search again -->
-        <form id="search-form">
+        <form id="search-form" data-variant="results" data-placeholder="Search again..."></form>
 
-            <input
-                type="text"
-                id="query-input"
-                placeholder="Search again..."
-                required
-                autocomplete="off"
-            >
+        <section id="results-section" class="results-wrap">
 
-            <button type="submit">
-                Search
-            </button>
-
-        </form>
-
-        <section id="results-section">
-
-            <p id="search-status"></p>
+            <p id="search-status" class="results-status"></p>
 
             <div id="results-container"></div>
+
+            <nav id="pager" class="pager" aria-label="Result pages" hidden></nav>
 
         </section>
 
     </main>
+
+    <div id="desk-icons" class="desk-icons" data-icons="trash,folder,scrap"></div>
+
+    <footer id="statusbar" class="statusbar"
+            data-text="Ctrl F Search Engine v1.0 • © 1984-2026 Macintosh Network • All Rights Reserved"></footer>
 
 </body>
 </html>
