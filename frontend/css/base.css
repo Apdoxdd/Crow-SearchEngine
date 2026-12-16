@@ -38,7 +38,13 @@
     --ink:     #000;
     --paper:   #fff;
     --paper-2: #f3f3f3;   /* subtle panel / hover fill */
-    --grid:    #dcdcdc;   /* background grid lines */
+    --grid:    #dcdcdc;   /* small inset shadows */
+
+    /* ---------- Grid surfaces (measured from the mockup) ---------- */
+    --grid-size:      28px;      /* one grid square; try 24px (smaller) or 32px (bigger) */
+    --grid-line:      #e5e5e5;   /* lines on a white surface */
+    --tint:           #ececec;   /* the grey bands */
+    --tint-line:      #dcdcdc;   /* lines on a grey surface */
 
     /* ---------- Borders and shadows ---------- */
     --border:        2px solid var(--ink);
@@ -61,9 +67,6 @@
     --text-lg: 18px;
     --text-xl: 22px;
 
-    /* ---------- Grid background cell ---------- */
-    --grid-size: 16px;
-
     /* ---------- Fixed chrome heights (used by layout.css) ---------- */
     --menubar-height: 30px;
     --footer-height:  32px;
@@ -78,6 +81,8 @@ html, body {
     height: 100%;
 }
 
+/* Plain white. The grid lives on .surface-grid / .surface-tint
+   (see layout.css), so headers and footers can stay grid-free. */
 body {
     margin: 0;
     font-family: var(--font-ui);
@@ -85,10 +90,6 @@ body {
     line-height: 1.35;
     color: var(--ink);
     background-color: var(--paper);
-    background-image:
-        linear-gradient(var(--grid) 1px, transparent 1px),
-        linear-gradient(90deg, var(--grid) 1px, transparent 1px);
-    background-size: var(--grid-size) var(--grid-size);
 
     /* A desktop app, not a document: no accidental text selection
        on chrome. Text that should be selectable opts back in. */

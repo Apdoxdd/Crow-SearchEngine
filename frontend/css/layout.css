@@ -1,10 +1,81 @@
 /* ==========================================================
-   layout.css  -  menu bar, desktop icons, status bar, icon slots
+   layout.css  -  surfaces (grid look), bands, menu bar,
+   desktop icons, status bar, icon slots
    Shared by every page.
    ========================================================== */
 
 :root {
-    --icons-gutter: 96px;   /* space reserved on the right for desktop icons */
+    --icons-gutter: 96px;    /* space reserved on the right for desktop icons */
+    --content-max:  1120px;  /* widest the page content gets */
+}
+
+/* ---------- Surfaces ----------
+   .surface-plain  white, no grid        (header, footer)
+   .surface-grid   white with grid lines (search band, results page)
+   .surface-tint   grey with grid lines  (tab band, desktop band)   */
+.surface-plain {
+    background: var(--paper);
+}
+
+.surface-grid,
+.surface-tint {
+    background-image:
+        linear-gradient(var(--surface-line) 1px, transparent 1px),
+        linear-gradient(90deg, var(--surface-line) 1px, transparent 1px);
+    background-size: var(--grid-size) var(--grid-size);
+}
+
+.surface-grid {
+    --surface-line: var(--grid-line);
+    background-color: var(--paper);
+}
+
+.surface-tint {
+    --surface-line: var(--tint-line);
+    background-color: var(--tint);
+}
+
+/* ---------- Stage and bands ----------
+   <main class="stage">
+     <section class="band surface-..."><div class="band__inner"> ... </div></section>
+     ...
+   </main>
+   Each band is full width with a 2px rule below it. The last band
+   stretches to the footer (add .band--fill to it). */
+.stage {
+    display: flex;
+    flex-direction: column;
+    min-height: 100%;
+    padding-top: var(--menubar-height);
+    padding-bottom: var(--footer-height);
+}
+
+.band {
+    border-bottom: var(--border);
+}
+
+/* The status bar already draws the last rule. */
+.band:last-child {
+    border-bottom: 0;
+}
+
+.band--fill {
+    flex: 1;
+}
+
+/* Keeps content in a centered column that clears the desktop icons. */
+.band__inner {
+    width: 100%;
+    max-width: calc(var(--content-max) + var(--space-5) + var(--icons-gutter));
+    margin: 0 auto;
+    padding-left: var(--space-5);
+    padding-right: var(--icons-gutter);
+}
+
+/* Tabs sit on the band's bottom rule, so the band draws that rule
+   instead of the tab row. */
+.band .tabs {
+    border-bottom: 0;
 }
 
 /* ---------- Icon slots (sizes + loaded state) ----------
@@ -23,7 +94,8 @@
 .icon-slot--sm { width: 16px; height: 16px; }
 .icon-slot--lg { width: 40px; height: 40px; }
 
-/* ---------- Page area between menu bar and footer ---------- */
+/* ---------- Page area between menu bar and footer ----------
+   Used by pages that are one single surface (the results page). */
 .desktop {
     min-height: 100%;
     padding:
