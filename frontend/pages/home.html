@@ -26,153 +26,169 @@
 
     <div id="menubar" class="menubar"></div>
 
-    <main class="desktop home">
+    <main class="stage home">
 
-        <!-- Header -->
-        <header class="home-header">
-            <span data-icon="mac-face" data-size="xl"></span>
-            <h1 class="home-title">CTRL-F</h1>
+        <!-- Band 1: header, plain white (no grid) -->
+        <header class="band surface-plain band--header">
+            <div class="band__inner">
+                <div class="home-header">
+                    <span data-icon="mac-face" data-size="xl"></span>
+                    <h1 class="home-title">CTRL-F</h1>
+                </div>
+            </div>
         </header>
 
-        <!-- Tabs (look only for now) -->
-        <nav class="tabs" aria-label="Search type">
-            <button type="button" class="tab is-active" aria-selected="true">Web</button>
-            <button type="button" class="tab" aria-selected="false">Images</button>
-            <button type="button" class="tab" aria-selected="false">Directories</button>
-            <button type="button" class="tab" aria-selected="false">Software</button>
-            <button type="button" class="tab" aria-selected="false">News</button>
-            <button type="button" class="tab" aria-selected="false">MacStuff</button>
-        </nav>
+        <!-- Band 2: tabs on a grey grid (look only for now) -->
+        <div class="band surface-tint band--tabs">
+            <div class="band__inner">
+                <nav class="tabs" aria-label="Search type">
+                    <button type="button" class="tab is-active" aria-selected="true">Web</button>
+                    <button type="button" class="tab" aria-selected="false">Images</button>
+                    <button type="button" class="tab" aria-selected="false">Directories</button>
+                    <button type="button" class="tab" aria-selected="false">Software</button>
+                    <button type="button" class="tab" aria-selected="false">News</button>
+                    <button type="button" class="tab" aria-selected="false">MacStuff</button>
+                </nav>
+            </div>
+        </div>
 
-        <!-- Search -->
-        <section class="home-search">
+        <!-- Band 3: search on a white grid -->
+        <section class="band surface-grid band--search">
+            <div class="band__inner">
+                <div class="home-search">
 
-            <form id="search-form" data-variant="home"></form>
+                    <form id="search-form" data-variant="home"></form>
 
-            <div class="tip">
-                <span data-icon="avatar" data-size="lg"></span>
-                <div>
-                    <p class="tip__title">Crow sez…</p>
-                    <p>Just search, it's that simple.</p>
+                    <div class="tip">
+                        <span data-icon="avatar" data-size="lg"></span>
+                        <div>
+                            <p class="tip__title">Crow sez…</p>
+                            <p>Just search, it's that simple.</p>
+                        </div>
+                    </div>
+
                 </div>
             </div>
-
         </section>
 
-        <!-- Panels -->
-        <div class="home-panels">
+        <!-- Band 4: the desktop, a grey grid that fills down to the footer -->
+        <div class="band surface-tint band--panels band--fill">
+            <div class="band__inner">
+                <div class="home-panels">
 
-            <!-- Categories -->
-            <section class="window">
-                <header class="window__titlebar">
-                    <span class="window__box"></span>
-                    <h2 class="window__title">Categories</h2>
-                    <span class="window__box window__box--zoom"></span>
-                </header>
-                <div class="window__body window__body--scroll">
-                    <ul class="link-list">
-                        <li><span data-icon="folder" data-size="md"></span><a href="#" data-query="Software Archive">Software Archive</a></li>
-                        <li><span data-icon="folder" data-size="md"></span><a href="#" data-query="Classic Mac History">Classic Mac History</a></li>
-                        <li><span data-icon="folder" data-size="md"></span><a href="#" data-query="User Groups">User Groups</a></li>
-                        <li><span data-icon="folder" data-size="md"></span><a href="#" data-query="HyperCard Stacks">HyperCard Stacks</a></li>
-                        <li><span data-icon="folder" data-size="md"></span><a href="#" data-query="Mac BBS">Mac BBS</a></li>
-                        <li><span data-icon="folder" data-size="md"></span><a href="#" data-query="Vintage Hardware">Vintage Hardware</a></li>
-                    </ul>
-                </div>
-            </section>
-
-            <!-- Trending & Popular Results -->
-            <section class="window">
-                <header class="window__titlebar">
-                    <span class="window__box"></span>
-                    <h2 class="window__title">Trending &amp; Popular Results</h2>
-                    <span class="window__box window__box--zoom"></span>
-                </header>
-                <div class="window__body window__body--scroll">
-                    <ul class="feed">
-                        <li>
-                            <span data-icon="doc" data-size="lg"></span>
-                            <div>
-                                <a class="feed__title" href="#" data-query="History of Classic Mac OS">History of Classic Mac OS</a>
-                                <p class="feed__desc">The definitive guide to System 1 through Mac OS 9.</p>
-                            </div>
-                        </li>
-                        <li>
-                            <span data-icon="doc-app" data-size="lg"></span>
-                            <div>
-                                <a class="feed__title" href="#" data-query="The Macintosh Repository">The Macintosh Repository</a>
-                                <p class="feed__desc">Vintage Mac software, games, and disk images.</p>
-                            </div>
-                        </li>
-                        <li>
-                            <span data-icon="folder" data-size="lg"></span>
-                            <div>
-                                <a class="feed__title" href="#" data-query="MacStuff Archives">MacStuff Archives</a>
-                                <p class="feed__desc">Interim menus, system folders, and Finder tips.</p>
-                            </div>
-                        </li>
-                        <li>
-                            <span data-icon="doc" data-size="lg"></span>
-                            <div>
-                                <a class="feed__title" href="#" data-query="HyperCard Explorer">HyperCard Explorer</a>
-                                <p class="feed__desc">Browse early hypermedia projects and user stacks.</p>
-                            </div>
-                        </li>
-                    </ul>
-                    <div class="feed__more">
-                        <button type="button" class="btn">View More →</button>
-                    </div>
-                </div>
-            </section>
-
-            <!-- Right column -->
-            <div class="home-side">
-
-                <!-- Discovery: turns the crawler on and off (built by crawler-toggle.js) -->
-                <section id="crawler-panel" class="window">
-                    <header class="window__titlebar">
-                        <span class="window__box"></span>
-                        <h2 class="window__title">Discovery</h2>
-                        <span class="window__box window__box--zoom"></span>
-                    </header>
-                    <div class="window__body"></div>
-                </section>
-
-                <section class="window">
-                    <header class="window__titlebar">
-                        <span class="window__box"></span>
-                        <h2 class="window__title">System Certified</h2>
-                        <span class="window__box window__box--zoom"></span>
-                    </header>
-                    <div class="window__body">
-                        <div class="cert">
-                            <p class="cert__head">CERTIFIED LINKS</p>
-                            <ul class="cert__list">
-                                <li><span data-icon="shield" data-size="sm"></span><span><strong>Cert 1:</strong> Verified Safe</span></li>
-                                <li><span data-icon="shield" data-size="sm"></span><span><strong>Cert 2:</strong> Mac Compatible</span></li>
-                                <li><span data-icon="shield" data-size="sm"></span><span><strong>Cert 3:</strong> System 7 Approved</span></li>
+                    <!-- Categories -->
+                    <section class="window">
+                        <header class="window__titlebar">
+                            <span class="window__box"></span>
+                            <h2 class="window__title">Categories</h2>
+                            <span class="window__box window__box--zoom"></span>
+                        </header>
+                        <div class="window__body window__body--scroll">
+                            <ul class="link-list">
+                                <li><span data-icon="folder" data-size="md"></span><a href="#" data-query="Software Archive">Software Archive</a></li>
+                                <li><span data-icon="folder" data-size="md"></span><a href="#" data-query="Classic Mac History">Classic Mac History</a></li>
+                                <li><span data-icon="folder" data-size="md"></span><a href="#" data-query="User Groups">User Groups</a></li>
+                                <li><span data-icon="folder" data-size="md"></span><a href="#" data-query="HyperCard Stacks">HyperCard Stacks</a></li>
+                                <li><span data-icon="folder" data-size="md"></span><a href="#" data-query="Mac BBS">Mac BBS</a></li>
+                                <li><span data-icon="folder" data-size="md"></span><a href="#" data-query="Vintage Hardware">Vintage Hardware</a></li>
                             </ul>
                         </div>
-                    </div>
-                </section>
+                    </section>
 
-                <section class="window">
-                    <header class="window__titlebar">
-                        <span class="window__box"></span>
-                        <h2 class="window__title">Disk Status</h2>
-                        <span class="window__box window__box--zoom"></span>
-                    </header>
-                    <div class="window__body">
-                        <div class="disk">
-                            <span data-icon="floppy" data-size="xl"></span>
-                            <p id="disk-status">800K</p>
-                            <p id="doc-count" class="disk__docs"></p>
+                    <!-- Trending & Popular Results -->
+                    <section class="window">
+                        <header class="window__titlebar">
+                            <span class="window__box"></span>
+                            <h2 class="window__title">Trending &amp; Popular Results</h2>
+                            <span class="window__box window__box--zoom"></span>
+                        </header>
+                        <div class="window__body window__body--scroll">
+                            <ul class="feed">
+                                <li>
+                                    <span data-icon="doc" data-size="lg"></span>
+                                    <div>
+                                        <a class="feed__title" href="#" data-query="History of Classic Mac OS">History of Classic Mac OS</a>
+                                        <p class="feed__desc">The definitive guide to System 1 through Mac OS 9.</p>
+                                    </div>
+                                </li>
+                                <li>
+                                    <span data-icon="doc-app" data-size="lg"></span>
+                                    <div>
+                                        <a class="feed__title" href="#" data-query="The Macintosh Repository">The Macintosh Repository</a>
+                                        <p class="feed__desc">Vintage Mac software, games, and disk images.</p>
+                                    </div>
+                                </li>
+                                <li>
+                                    <span data-icon="folder" data-size="lg"></span>
+                                    <div>
+                                        <a class="feed__title" href="#" data-query="MacStuff Archives">MacStuff Archives</a>
+                                        <p class="feed__desc">Interim menus, system folders, and Finder tips.</p>
+                                    </div>
+                                </li>
+                                <li>
+                                    <span data-icon="doc" data-size="lg"></span>
+                                    <div>
+                                        <a class="feed__title" href="#" data-query="HyperCard Explorer">HyperCard Explorer</a>
+                                        <p class="feed__desc">Browse early hypermedia projects and user stacks.</p>
+                                    </div>
+                                </li>
+                            </ul>
+                            <div class="feed__more">
+                                <button type="button" class="btn">View More →</button>
+                            </div>
                         </div>
+                    </section>
+
+                    <!-- Right column -->
+                    <div class="home-side">
+
+                        <!-- Discovery: turns the crawler on and off (built by crawler-toggle.js) -->
+                        <section id="crawler-panel" class="window">
+                            <header class="window__titlebar">
+                                <span class="window__box"></span>
+                                <h2 class="window__title">Discovery</h2>
+                                <span class="window__box window__box--zoom"></span>
+                            </header>
+                            <div class="window__body"></div>
+                        </section>
+
+                        <section class="window">
+                            <header class="window__titlebar">
+                                <span class="window__box"></span>
+                                <h2 class="window__title">System Certified</h2>
+                                <span class="window__box window__box--zoom"></span>
+                            </header>
+                            <div class="window__body">
+                                <div class="cert">
+                                    <p class="cert__head">CERTIFIED LINKS</p>
+                                    <ul class="cert__list">
+                                        <li><span data-icon="shield" data-size="sm"></span><span><strong>Cert 1:</strong> Verified Safe</span></li>
+                                        <li><span data-icon="shield" data-size="sm"></span><span><strong>Cert 2:</strong> Mac Compatible</span></li>
+                                        <li><span data-icon="shield" data-size="sm"></span><span><strong>Cert 3:</strong> System 7 Approved</span></li>
+                                    </ul>
+                                </div>
+                            </div>
+                        </section>
+
+                        <section class="window">
+                            <header class="window__titlebar">
+                                <span class="window__box"></span>
+                                <h2 class="window__title">Disk Status</h2>
+                                <span class="window__box window__box--zoom"></span>
+                            </header>
+                            <div class="window__body">
+                                <div class="disk">
+                                    <span data-icon="floppy" data-size="xl"></span>
+                                    <p id="disk-status">800K</p>
+                                    <p id="doc-count" class="disk__docs"></p>
+                                </div>
+                            </div>
+                        </section>
+
                     </div>
-                </section>
 
+                </div>
             </div>
-
         </div>
 
     </main>
