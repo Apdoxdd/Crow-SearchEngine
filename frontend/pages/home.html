@@ -11,10 +11,14 @@
     <link rel="stylesheet" href="../css/components.css">
     <link rel="stylesheet" href="../css/home.css">
 
-    <!-- Load order matters: icon.js first, search-bar.js before home.js -->
+    <!-- Load order matters: icon.js first; api.js, then crawler-state.js,
+         then crawler-toggle.js; search-bar.js before home.js -->
     <script src="../js/components/icon.js" defer></script>
     <script src="../js/components/menubar.js" defer></script>
     <script src="../js/components/search-bar.js" defer></script>
+    <script src="../js/api.js" defer></script>
+    <script src="../js/components/crawler-state.js" defer></script>
+    <script src="../js/components/crawler-toggle.js" defer></script>
     <script src="../js/home.js" defer></script>
 </head>
 
@@ -124,6 +128,16 @@
             <!-- Right column -->
             <div class="home-side">
 
+                <!-- Discovery: turns the crawler on and off (built by crawler-toggle.js) -->
+                <section id="crawler-panel" class="window">
+                    <header class="window__titlebar">
+                        <span class="window__box"></span>
+                        <h2 class="window__title">Discovery</h2>
+                        <span class="window__box window__box--zoom"></span>
+                    </header>
+                    <div class="window__body"></div>
+                </section>
+
                 <section class="window">
                     <header class="window__titlebar">
                         <span class="window__box"></span>
@@ -152,6 +166,7 @@
                         <div class="disk">
                             <span data-icon="floppy" data-size="xl"></span>
                             <p id="disk-status">800K</p>
+                            <p id="doc-count" class="disk__docs"></p>
                         </div>
                     </div>
                 </section>

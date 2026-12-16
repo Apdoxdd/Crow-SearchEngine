@@ -9,9 +9,10 @@
 
 
 // The old terminal interface, kept for debugging:  ./crow --cli
+// (add --crawl to also start the crawler)
 static void runCli(engine& eng)
 {
-    std::cout << "\nCrawler, indexer and PageRanker are running in the background.\n"
+    std::cout << "\nIndexer and PageRanker are running in the background.\n"
               << "Type a query and press ENTER.\n"
               << "Commands:  :refresh  reload the index now,  exit  quit\n\n";
 
@@ -62,7 +63,16 @@ static void runCli(engine& eng)
 
 int main(int argc, char** argv)
 {
-    const bool cliMode = argc > 1 && std::strcmp(argv[1], "--cli") == 0;
+    bool cliMode = false;
+    bool crawlAtStart = false;
+
+    for (int i = 1; i < argc; ++i)
+    {
+        if (std::strcmp(argv[i], "--cli") == 0)
+            cliMode = true;
+        else if (std::strcmp(argv[i], "--crawl") == 0)
+            crawlAtStart = true;
+    }
 
     try
     {
@@ -73,7 +83,18 @@ int main(int argc, char** argv)
                       << "Schema:   " << eng.schemaPath()   << '\n';
 
             eng.startBackgroundWorkers();   // indexer + PageRanker
-            eng.startCrawler();             // uses the same default config your old main had
+
+            // Discovery (the crawler) is off unless asked for. In the window
+            // it is turned on and off with the Discovery button.
+            if (crawlAtStart)
+            {
+                eng.startCrawler();
+                std::cout << "Discovery started (--crawl).\n";
+            }
+            else
+            {
+                std::cout << "Discovery is off (start it from the window, or run with --crawl).\n";
+            }
 
             if (cliMode)
             {
@@ -81,14 +102,14 @@ int main(int argc, char** argv)
             }
             else
             {
-                std::cout << "\nCrawler, indexer and PageRanker are running in the background.\n"
-                          << "Opening the window (use --cli for the terminal interface).\n";
+                std::cout << "Opening the window (use --cli for the terminal interface).\n";
 
                 // Must run on this (the main) thread. Blocks until the window closes.
                 runWebView(eng);
             }
 
-            std::cout << "\nStopping crawler (waiting for in-flight downloads)...\n" << std::flush;
+            if (eng.crawlerState() != crawler_state::stopped)
+                std::cout << "\nStopping crawler (waiting for in-flight downloads)...\n" << std::flush;
             // ~engine stops the refresh thread and the crawler, and blocks until downloads finish
         }
 
