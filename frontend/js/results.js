@@ -9,7 +9,8 @@ const pagerElement = document.getElementById("pager");
 
 let allResults = [];
 let currentPage = 1;
-let elapsedSeconds = "0.00";
+let statusSuffix = "";
+let hitLimit = false;
 let latestSearchId = 0;
 
 
@@ -94,8 +95,18 @@ async function performSearch(query) {
             throw new Error(response.error || "Search failed.");
         }
 
-        elapsedSeconds = ((performance.now() - started) / 1000).toFixed(2);
+        // Prefer the engine's own timing; fall back to the round trip.
+        const seconds = typeof response.elapsed_ms === "number"
+            ? response.elapsed_ms / 1000
+            : (performance.now() - started) / 1000;
+
+        statusSuffix = `(${seconds.toFixed(3)} seconds)`;
+
         allResults = response.results || [];
+
+        // The backend asked for at most `limit` results; hitting it
+        // means there may be more matches than are shown.
+        hitLimit = Boolean(response.limit) && allResults.length >= response.limit;
 
         if (allResults.length === 0) {
             showNotice("No results found.");
@@ -146,9 +157,11 @@ function showPage(page) {
     );
 
     const count = allResults.length;
+    const noun = count === 1 ? "result" : "results";
 
-    searchStatus.textContent =
-        `${count} ${count === 1 ? "result" : "results"} (${elapsedSeconds} seconds)`;
+    searchStatus.textContent = hitLimit
+        ? `Top ${count} ${noun} ${statusSuffix}`
+        : `${count} ${noun} ${statusSuffix}`;
 
     window.CrowPager.render(pagerElement, {
         page: currentPage,

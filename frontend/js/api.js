@@ -1,4 +1,3 @@
-
 window.CrowAPI = {
 
     async search(query) {
@@ -17,6 +16,24 @@ window.CrowAPI = {
         return typeof response === "string"
             ? JSON.parse(response)
             : response;
+    },
+
+
+    // Open a link in the system browser (desktop app only).
+    // Resolves to true when the app handled it, false otherwise.
+    async openUrl(url) {
+
+        if (typeof window.crowOpenUrl !== "function") {
+            return false;
+        }
+
+        const response = await window.crowOpenUrl(url);
+
+        const parsed = typeof response === "string"
+            ? JSON.parse(response)
+            : response;
+
+        return Boolean(parsed && parsed.success);
     }
 
 };

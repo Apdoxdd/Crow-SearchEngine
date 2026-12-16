@@ -7,6 +7,9 @@
 //
 // Result data comes from crawled pages, so it is only ever set as
 // text, and links are only made for http(s) URLs.
+//
+// Inside the desktop app a click opens the link in the system browser
+// (window.crowOpenUrl); in a normal browser it opens a new tab.
 
 (function () {
     "use strict";
@@ -46,6 +49,16 @@
             link.target = "_blank";
             link.rel = "noopener noreferrer";
             link.textContent = label;
+
+            link.addEventListener("click", (event) => {
+
+                // In the desktop app, hand the link to the system browser.
+                if (typeof window.crowOpenUrl === "function") {
+                    event.preventDefault();
+                    window.CrowAPI.openUrl(url).catch(() => {});
+                }
+            });
+
             heading.appendChild(link);
         } else {
             heading.textContent = label;
