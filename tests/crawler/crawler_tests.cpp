@@ -546,8 +546,8 @@ static crawler_config crawlConfig(std::size_t workers, std::size_t handles,
     c.stats_every_pages = 0;                 // no periodic stats output
     c.stats_interval = std::chrono::seconds(0);
     c.seed_on_start = false;                 // never crawl the real default seeds
-    					     //     c.host_delay_ms = 0;                              // the tests crawl one local server
-    c.max_in_flight_per_host = workers * handles;     // so no per-host limit
+    c.host_delay_ms = 0;                              // the tests crawl one local server
+    c.max_in_flight_per_host = workers * handles;     // so no per-host limit 
     return c;
 }
 
