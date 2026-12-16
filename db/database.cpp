@@ -126,6 +126,16 @@ namespace
 		return std::chrono::duration_cast<std::chrono::seconds>(
 				std::chrono::system_clock::now().time_since_epoch()).count();
 	}
+	// milliseconds since 1970, the same clock hosts.nextAllowedAt is stored in
+	std::int64_t nowMilliseconds()
+	{
+		return std::chrono::duration_cast<std::chrono::milliseconds>(
+				std::chrono::system_clock::now().time_since_epoch()).count();
+	}
+
+	// a url handed out by claimUrlsToCrawl is not handed out again for this long.
+	// longer than the 70 s download timeout plus the time a result waits for its batch
+	constexpr std::int64_t CLAIM_LEASE_SECONDS = 120;
 
 	// wait after the 1st, 2nd, 3rd ... failure: 1 min, 10 min, 1 h, 6 h, 1 day, 1 day
 	// the 7th failure (MAX_CRAWL_FAILURES) retires the url, so it has no entry here
@@ -186,6 +196,56 @@ namespace
 		thread_local std::mt19937_64 rng{std::random_device{}()};
 		std::uniform_int_distribution<std::int64_t> extra(0, seconds / 5);
 		return seconds + extra(rng);
+	}
+		// "https://User@WWW.Example.com:8080/a?b#c" -> "www.example.com"
+	// a url with no scheme ("example.com/a") works too. returns "" if there is no host
+	std::string hostOf(const std::string& url)
+	{
+		// skip "scheme://", but only if it comes before any / ? #
+		// ("example.com/?u=http://x" has no scheme)
+		std::size_t begin = 0;
+		const std::size_t scheme = url.find("://");
+		const std::size_t firstDelimiter = url.find_first_of("/?#");
+
+		if (scheme != std::string::npos &&
+			(firstDelimiter == std::string::npos || scheme < firstDelimiter))
+			begin = scheme + 3;
+
+		// the host part ends at the first / ? or #
+		std::size_t end = url.find_first_of("/?#", begin);
+		if (end == std::string::npos)
+			end = url.size();
+
+		std::string host = url.substr(begin, end - begin);
+
+		// drop "user:password@"
+		const std::size_t at = host.rfind('@');
+		if (at != std::string::npos)
+			host.erase(0, at + 1);
+
+		// drop ":port". an ipv6 host like [::1] keeps its brackets and its colons
+		if (!host.empty() && host.front() == '[')
+		{
+			const std::size_t close = host.find(']');
+			if (close != std::string::npos)
+				host.erase(close + 1);
+		}
+		else
+		{
+			const std::size_t colon = host.find(':');
+			if (colon != std::string::npos)
+				host.erase(colon);
+		}
+
+		// "example.com." is the same host as "example.com"
+		while (!host.empty() && host.back() == '.')
+			host.pop_back();
+
+		for (char& c : host)
+			if (c >= 'A' && c <= 'Z')
+				c = static_cast<char>(c + 32);
+
+		return host;
 	}
 
 }
@@ -279,6 +339,7 @@ bool database::saveCrawledPages(
 
 		// one clock reading for the whole batch, every failed url is timed from it
 		const std::int64_t now = nowSeconds();
+		const std::int64_t nowMs = nowMilliseconds();
 
 
 		/* check if hash already exists if so drop row 
@@ -292,8 +353,8 @@ bool database::saveCrawledPages(
 
 		SQLite::Statement savePage(
     			_db,
-    			"INSERT INTO frontier (url, html, contentHash, isCrawled) "
-    			"SELECT ?1, ?2, ?3, 1 "
+    			"INSERT INTO frontier (url, html, contentHash, isCrawled, host_id) "
+    			"SELECT ?1, ?2, ?3, 1, (SELECT id FROM hosts WHERE host = ?4) "
     			"WHERE NOT EXISTS ("
     			"    SELECT 1 FROM frontier "
     			"    WHERE contentHash = ?3 AND url != ?1"
@@ -305,7 +366,8 @@ bool database::saveCrawledPages(
     			"isIndexed = CASE WHEN contentHash IS excluded.contentHash "
     			"            THEN isIndexed ELSE 0 END, "
     			"failCount = 0, "
-    			"retryAfter = 0 "
+    			"retryAfter = 0, "
+    			"host_id = COALESCE(host_id, excluded.host_id) "
     			"RETURNING id;"
 		);
 		// mark a url that had its content the same as another as crawled so we dont keep on crawling it over and over 
@@ -343,6 +405,13 @@ bool database::saveCrawledPages(
 				"END "
 				"WHERE url = ?4;"
 		);
+		// a host that said "slow down" (429/503) or "go away" (401/403) waits as a whole,
+		// not just the url that failed. MAX so a wait that is already longer is never shortened
+		SQLite::Statement penalizeHost(
+				_db,
+				"UPDATE hosts SET nextAllowedAt = MAX(nextAllowedAt, ?1) "
+				"WHERE id = (SELECT host_id FROM frontier WHERE url = ?2);"
+		);
 
         	// the stored page text and postings describe the OLD content: remove them
 		// when this url comes back with a different hash. "IS NOT" also matches a
@@ -357,12 +426,21 @@ bool database::saveCrawledPages(
 
 
 		// when inserting a url after it was discovered (not yet crawled) so we only insert urls that are unique`
-        	SQLite::Statement insertUrl(
+		SQLite::Statement insertUrl(
         		_db,
-            		"INSERT INTO frontier (url) VALUES (?) "
+            		"INSERT INTO frontier (url, host_id) "
+            		"VALUES (?1, (SELECT id FROM hosts WHERE host = ?2)) "
             		"ON CONFLICT(url) DO NOTHING "
             		"RETURNING id;"
         	);
+
+		// a host row has to exist before a frontier row can point to it. a host that
+		// already exists is ignored
+		SQLite::Statement insertHost(
+				_db,
+				"INSERT INTO hosts (host) VALUES (?) "
+				"ON CONFLICT(host) DO NOTHING;"
+		);
 
         	// fetches the id of a url that already existed
         	SQLite::Statement getId(
@@ -402,6 +480,23 @@ bool database::saveCrawledPages(
     		std::unordered_map<std::string, std::int64_t> urlCache;
 		urlCache.reserve(html_urls.size() + totalLinks);
 
+		// makes sure the host of a url has a row in 'hosts' and returns the host name.
+		// each host is inserted once per batch, then remembered
+		std::unordered_set<std::string> knownHosts;
+		auto hostOfUrl = [&](const std::string& url) -> std::string
+		{
+			std::string host = hostOf(url);
+
+			if (knownHosts.insert(host).second)
+			{
+				insertHost.bind(1, host);
+				insertHost.exec();
+				insertHost.reset();
+			}
+			return host;
+		};
+
+
 		// Returns the id for a url, creating the frontier row if it doesn't exist.
 		// 'inserted' is set to true only if THIS call created the row.
 		auto getorcreateid = [&](const std::string& url, bool& inserted) -> std::int64_t
@@ -415,6 +510,7 @@ bool database::saveCrawledPages(
 			std::int64_t id {0};
 			
 			insertUrl.bind(1, url);
+			insertUrl.bind(2, hostOfUrl(url));
     			if (insertUrl.executeStep())
     			{
         			inserted = true;                        // a row came back: newly created
@@ -476,6 +572,19 @@ bool database::saveCrawledPages(
         				markFailed.bind(4, page.url);
         				markFailed.exec();
         				markFailed.reset();
+        				        				if (page.kind == fail_kind::rate_limited ||
+        				    page.kind == fail_kind::blocked)
+        				{
+        					// the url's own wait, or the 5 minute floor if the url was retired
+        					const std::int64_t hostWaitSeconds = decision.retire
+        						? RATE_LIMIT_FLOOR
+        						: decision.delaySeconds;
+
+        					penalizeHost.bind(1, nowMs + withJitter(hostWaitSeconds) * 1000);
+        					penalizeHost.bind(2, page.url);
+        					penalizeHost.exec();
+        					penalizeHost.reset();
+        				}
 
         				// Do not save links extracted from a failed document.
         				skippedUrls.insert(page.url);
@@ -504,6 +613,7 @@ bool database::saveCrawledPages(
     			savePage.bind(2, page.html.data(), static_cast<int>(page.html.size()));
     			savePage.bind(3, page.contentHash.data(),
                   	static_cast<int>(page.contentHash.size()));
+                  	savePage.bind(4, hostOfUrl(page.url));
 
                   	if (savePage.executeStep())
     			{
@@ -674,6 +784,146 @@ bool database::getUrlsToCrawl(
 		urls.clear();
 
 		std::cerr << "getUrlsToCrawl failed: " << e.what() << std::endl;
+		return false;
+	}
+}
+
+bool database::claimUrlsToCrawl(
+		int limit,
+		const std::unordered_set<std::int64_t>& busyHosts,
+		std::int64_t hostDelayMs,
+		std::vector<claimed_url>& claimed
+		)
+{
+	/* hands out up to 'limit' urls to crawl, at most ONE per host
+	 * 	only hosts whose wait is over (hosts.nextAllowedAt) are looked at
+	 * 	of each host the best url whose own wait is over (retryAfter) is taken
+	 * 	hosts in 'busyHosts' (the manager already has enough downloads running there) get nothing
+	 * 	the best urls come first: highest frequency, then lowest id
+	 *
+	 * every url handed out is LEASED: its retryAfter moves CLAIM_LEASE_SECONDS ahead, so the
+	 * next call cannot hand out the same url while it is still downloading. the result of the
+	 * download replaces the lease (a success sets 0, a failure sets its own wait) and if the
+	 * result never arrives the lease just runs out.
+	 * every host that gave a url waits hostDelayMs before it is asked again
+	 *
+	 * returns true if it worked (even if nothing was handed out)
+	 * returns false only if a db error happened, claimed is empty and nothing was changed
+	 */
+
+	claimed.clear();
+
+	if (limit <= 0)
+		return true;
+
+	try
+	{
+		// IMMEDIATE: the write lock is taken first, so what is picked below cannot be
+		// changed by anyone else before it is leased
+		SQLite::Transaction transaction(_db, SQLite::TransactionBehavior::IMMEDIATE);
+
+		const std::int64_t nowMs  = nowMilliseconds();
+		const std::int64_t nowSec = nowMs / 1000;
+
+		// busy hosts still show up in the result, so ask for that many extra rows,
+		// otherwise they would use up the slots of the hosts that can really be served
+		const std::size_t fetch = std::min<std::size_t>(
+				static_cast<std::size_t>(limit) + busyHosts.size(),
+				static_cast<std::size_t>(INT_MAX));
+
+		// for every host whose wait is over: its best url whose own wait is over.
+		// the inner SELECT uses idx_frontier_host_queue, the outer one idx_hosts_next
+		SQLite::Statement pick(
+				_db,
+				"SELECT f.id, f.url, f.host_id "
+				"FROM hosts h "
+				"JOIN frontier f ON f.id = ("
+				"    SELECT id FROM frontier "
+				"    WHERE host_id = h.id AND isCrawled = 0 AND retryAfter <= ?1 "
+				"    ORDER BY frequency DESC, id "
+				"    LIMIT 1"
+				") "
+				"WHERE h.nextAllowedAt <= ?2 "
+				"ORDER BY f.frequency DESC, f.id "
+				"LIMIT ?3;"
+				);
+
+		pick.bind(1, nowSec);
+		pick.bind(2, nowMs);
+		pick.bind(3, static_cast<int>(fetch));
+
+		struct picked_row
+		{
+			std::int64_t id;
+			std::int64_t hostId;
+			std::string url;
+		};
+
+		std::vector<picked_row> rows;
+		rows.reserve(std::min<std::size_t>(static_cast<std::size_t>(limit), 4096));
+
+		while (rows.size() < static_cast<std::size_t>(limit) && pick.executeStep())
+		{
+			const std::int64_t hostId = pick.getColumn(2).getInt64();
+
+			if (busyHosts.count(hostId))
+				continue;
+
+			rows.push_back({
+				pick.getColumn(0).getInt64(),
+				hostId,
+				pick.getColumn(1).getString()
+			});
+		}
+
+		// everything is read before anything is written
+		pick.reset();
+
+		SQLite::Statement bumpHost(
+				_db,
+				"UPDATE hosts SET nextAllowedAt = ?1 WHERE id = ?2;"
+				);
+
+		SQLite::Statement leaseUrl(
+				_db,
+				"UPDATE frontier SET retryAfter = ?1 WHERE id = ?2;"
+				);
+
+		claimed.reserve(rows.size());
+
+		for (const auto& row : rows)
+		{
+			bumpHost.bind(1, nowMs + hostDelayMs);
+			bumpHost.bind(2, row.hostId);
+			bumpHost.exec();
+			bumpHost.reset();
+
+			leaseUrl.bind(1, nowSec + CLAIM_LEASE_SECONDS);
+			leaseUrl.bind(2, row.id);
+			leaseUrl.exec();
+			leaseUrl.reset();
+
+			claimed.push_back({row.hostId, row.url});
+		}
+
+		transaction.commit();
+		return true;
+	}
+	catch (const SQLite::Exception& e)
+	{
+		// the transaction dies without commit: nothing was leased
+		claimed.clear();
+
+		std::cerr << "claimUrlsToCrawl SQLite error " << e.getErrorCode()
+		          << " (extended " << e.getExtendedErrorCode() << "): "
+		          << e.what() << '\n';
+		return false;
+	}
+	catch (const std::exception& e)
+	{
+		claimed.clear();
+
+		std::cerr << "claimUrlsToCrawl failed: " << e.what() << '\n';
 		return false;
 	}
 }
@@ -1053,9 +1303,16 @@ bool database::addSeedUrls(const std::vector<std::string>& urls)
     {
         SQLite::Transaction transaction(_db);
 
+        SQLite::Statement insertHost(
+            _db,
+            "INSERT INTO hosts (host) VALUES (?) "
+            "ON CONFLICT(host) DO NOTHING;"
+        );
+
         SQLite::Statement query(
             _db,
-            "INSERT OR IGNORE INTO frontier (url) VALUES (?)"
+            "INSERT OR IGNORE INTO frontier (url, host_id) "
+            "VALUES (?1, (SELECT id FROM hosts WHERE host = ?2));"
         );
 
         for (const auto& url : urls)
@@ -1063,7 +1320,14 @@ bool database::addSeedUrls(const std::vector<std::string>& urls)
             if (url.empty())
                 continue;
 
+            const std::string host = hostOf(url);
+
+            insertHost.bind(1, host);
+            insertHost.exec();
+            insertHost.reset();
+
             query.bind(1, url);
+            query.bind(2, host);
             query.exec();
             query.reset();
         }

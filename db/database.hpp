@@ -6,6 +6,7 @@
 #include <vector>
 #include "ranker.hpp"
 #include <unordered_map>
+#include <unordered_set>
 
 enum class db_mode
 {
@@ -88,6 +89,12 @@ struct page_links
 	std::string url;
 	std::vector<std::string> links;
 };
+// one url handed out by claimUrlsToCrawl, with the host it belongs to
+struct claimed_url
+{
+	std::int64_t host_id = 0;
+	std::string url;
+};
 //////////////////////////////END: CRAWLER STRUCTS/////////////////////////////////////
 
 
@@ -129,6 +136,13 @@ public:
 	bool getUrlsToCrawl(
 			int limit,
 			std::vector<std::string>& urls 
+			);
+	// hands out up to 'limit' urls, at most one per host, and leases them (see database.cpp)
+	bool claimUrlsToCrawl(
+			int limit,
+			const std::unordered_set<std::int64_t>& busyHosts,
+			std::int64_t hostDelayMs,
+			std::vector<claimed_url>& claimed
 			);
 	bool addSeedUrls(const std::vector<std::string>& urls);
 	

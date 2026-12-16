@@ -44,6 +44,13 @@ struct crawler_config
     // Number of completed pages accumulated before a DB write
     std::size_t database_batch_size = 500;
 
+    // Minimum time between two download STARTS against the same host
+    // 0 = no limit
+    std::int64_t host_delay_ms = 1000;
+
+    // Most downloads running at the same time against one host (all workers together)
+    std::size_t max_in_flight_per_host = 2;
+
     // Print statistics after this many completed downloads
     std::size_t stats_every_pages = 1000;
 

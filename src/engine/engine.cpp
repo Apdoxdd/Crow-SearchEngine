@@ -24,6 +24,8 @@ namespace
         config.database_batch_size = 500;
         config.stats_every_pages = 1000;
         config.stats_interval = std::chrono::seconds(60);
+        config.host_delay_ms = 1000;
+        config.max_in_flight_per_host = 2;
         return config;
     }
 }

@@ -1,3 +1,13 @@
+CREATE TABLE IF NOT EXISTS hosts (
+	id INTEGER PRIMARY KEY,
+	host TEXT NOT NULL UNIQUE,
+
+	-- unix MILLISECONDS: no url of this host may be handed to the crawler before this time
+	-- 0 = no wait. milliseconds on purpose: with whole seconds a "1 s delay" can really
+	-- be anything from 0 to 1 s
+	nextAllowedAt INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS frontier (
 	id INTEGER PRIMARY KEY,
 	url TEXT NOT NULL UNIQUE,
@@ -16,11 +26,13 @@ CREATE TABLE IF NOT EXISTS frontier (
 	-- 0 = no wait. set by a failed crawl, reset to 0 by a successful one
 	retryAfter INTEGER NOT NULL DEFAULT 0,
 
+	-- the host of this url. null only for rows inserted by hand (tests), never by our code
+	host_id INTEGER REFERENCES hosts(id),
+
 	html BLOB,
 	contentHash BLOB
 
 	);
-
 CREATE TABLE IF NOT EXISTS page_links(
 	source_id INTEGER NOT NULL,
 	target_id INTEGER NOT NULL,
@@ -64,6 +76,14 @@ ON frontier(frequency DESC, id, retryAfter) WHERE isCrawled = 0;
 
 CREATE INDEX IF NOT EXISTS idx_frontier_index_queue
 ON frontier(id) WHERE isCrawled = 1 AND isIndexed = 0;
+-- the best waiting url of ONE host. retryAfter is the last column so the wait of a
+-- url is checked inside the index, same trick as idx_frontier_queue
+CREATE INDEX IF NOT EXISTS idx_frontier_host_queue
+ON frontier(host_id, frequency DESC, id, retryAfter) WHERE isCrawled = 0;
+
+-- finds the hosts whose wait is over
+CREATE INDEX IF NOT EXISTS idx_hosts_next
+ON hosts(nextAllowedAt);
 
 CREATE TABLE IF NOT EXISTS tokens (
 	id INTEGER PRIMARY KEY,

@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <set>
 #include <mutex>
+#include <unordered_map>
 
 // ============================================================
 // Seeding
@@ -134,7 +135,14 @@ struct crawler::implementation
     // - waiting in a worker's result queue,
     // - waiting in the database batch,
     // - or waiting for a failed database write to be retried.
-    std::unordered_set<std::string> in_flight;
+    std::unordered_map<std::string, std::int64_t> in_flight;   // url -> host_id
+
+    // downloads running right now, per host.
+    // released when the download ENDS, not when its result is saved
+    std::unordered_map<std::int64_t, std::size_t> host_in_flight;
+
+    // urls given to workers whose result the manager has not collected yet
+    std::size_t outstanding = 0;
 
     // Results waiting for a database write.
     std::vector<html_url> pending_pages;
@@ -160,7 +168,9 @@ struct crawler::implementation
     {
         return config.worker_count > 0 &&
                config.max_concurrent_downloads_per_worker > 0 &&
-               config.database_batch_size > 0;
+               config.database_batch_size > 0 &&
+               config.max_in_flight_per_host > 0 &&
+               config.host_delay_ms >= 0;
     }
 
     // --------------------------------------------------------
@@ -224,7 +234,7 @@ struct crawler::implementation
     // Result collection
     // --------------------------------------------------------
 
-    bool collectResults()
+   bool collectResults()
     {
         bool collected_any = false;
 
@@ -235,6 +245,26 @@ struct crawler::implementation
             while (worker->tryPopResult(result))
             {
                 collected_any = true;
+
+                // the download has ended: it no longer uses a worker slot or counts
+                // against its host. the url stays in in_flight until it is saved
+                if (outstanding > 0)
+                    --outstanding;
+
+                const auto flying = in_flight.find(result.page.url);
+
+                if (flying != in_flight.end())
+                {
+                    const auto host = host_in_flight.find(flying->second);
+
+                    if (host != host_in_flight.end())
+                    {
+                        if (host->second <= 1)
+                            host_in_flight.erase(host);
+                        else
+                            --host->second;
+                    }
+                }
 
                 if (pending_pages.empty())
                     batch_started = clock::now();
@@ -348,48 +378,53 @@ struct crawler::implementation
                config.max_concurrent_downloads_per_worker;
     }
 
-    std::size_t nextFetchLimit() const noexcept
-    {
-        // getUrlsToCrawl() does not reserve or claim URLs.
-        //
-        // Therefore, request enough rows to get past URLs that
-        // are already in-flight and reach new pending URLs.
-        const std::size_t requested =
-            in_flight.size() + totalWorkerCapacity();
-
-        return std::min(
-            requested,
-            static_cast<std::size_t>(
-                std::numeric_limits<int>::max()
-            )
-        );
-    }
-
-    bool dispatchUrls()
+        bool dispatchUrls()
     {
         if (workers.empty())
             return false;
 
-        const std::size_t fetch_limit = nextFetchLimit();
+        const std::size_t capacity = totalWorkerCapacity();
 
-        if (fetch_limit == 0)
+        // every download slot is taken
+        if (outstanding >= capacity)
             return false;
 
-        std::vector<std::string> urls;
+        const std::size_t free_slots = capacity - outstanding;
+
+        // hosts that already have as many downloads as they are allowed
+        std::unordered_set<std::int64_t> busy_hosts;
+
+        for (const auto& [host, running] : host_in_flight)
+        {
+            if (running >= config.max_in_flight_per_host)
+                busy_hosts.insert(host);
+        }
+
+        // claim only what can be started now: a claimed url is leased and its host waits
+        const int limit = static_cast<int>(
+            std::min<std::size_t>(
+                free_slots,
+                static_cast<std::size_t>(std::numeric_limits<int>::max())
+            )
+        );
+
+        std::vector<claimed_url> claimed;
 
         bool query_successful = false;
 
         try
         {
-            query_successful = db.getUrlsToCrawl(
-                static_cast<int>(fetch_limit),
-                urls
+            query_successful = db.claimUrlsToCrawl(
+                limit,
+                busy_hosts,
+                config.host_delay_ms,
+                claimed
             );
         }
         catch (const std::exception& e)
         {
             std::cerr
-                << "[Crawler] Failed to retrieve URLs: "
+                << "[Crawler] Failed to claim URLs: "
                 << e.what()
                 << '\n';
 
@@ -398,7 +433,7 @@ struct crawler::implementation
         catch (...)
         {
             std::cerr
-                << "[Crawler] Unknown error retrieving URLs.\n";
+                << "[Crawler] Unknown error claiming URLs.\n";
 
             return false;
         }
@@ -406,24 +441,23 @@ struct crawler::implementation
         if (!query_successful)
         {
             std::cerr
-                << "[Crawler] Database URL query failed.\n";
+                << "[Crawler] Database URL claim failed.\n";
 
             return false;
         }
 
         bool dispatched_any = false;
 
-        for (auto& url : urls)
+        for (auto& item : claimed)
         {
             if (stop_requested.load(std::memory_order_relaxed))
                 break;
 
-            if (url.empty())
+            if (item.url.empty())
                 continue;
 
-            // Avoid dispatching a URL that has not yet been
-            // committed to the database.
-            auto [it, inserted] = in_flight.insert(url);
+            // a url still waiting for its database write is never sent twice
+            auto [it, inserted] = in_flight.emplace(item.url, item.host_id);
 
             if (!inserted)
                 continue;
@@ -443,7 +477,7 @@ struct crawler::implementation
                 if (!worker->hasCapacity())
                     continue;
 
-                if (worker->submit(url))
+                if (worker->submit(item.url))
                 {
                     submitted = true;
 
@@ -455,12 +489,13 @@ struct crawler::implementation
 
             if (!submitted)
             {
-                // No worker accepted the URL.
-                // It remains pending in the database.
+                // No worker accepted the URL. Its lease runs out and it comes back.
                 in_flight.erase(it);
                 continue;
             }
 
+            ++outstanding;
+            ++host_in_flight[item.host_id];
 
             dispatched_any = true;
         }
@@ -629,9 +664,11 @@ struct crawler::implementation
             const bool stopping =
                 stop_requested.load(std::memory_order_relaxed);
 
+	    bool dispatched = false;
+
             if (!stopping && !database_retry_needed)
             {
-                dispatchUrls();
+                dispatched = dispatchUrls();
             }
 
             // 4. During shutdown, let accepted work finish.
@@ -658,10 +695,15 @@ struct crawler::implementation
             // 5. Report statistics.
             reportStats();
 
-            // 6. Avoid busy-waiting when the DB has no pending URLs.
-            std::this_thread::sleep_for(
-                std::chrono::milliseconds(50)
-            );
+	     // 6. Avoid busy-waiting when nothing could be dispatched.
+            //    After a successful dispatch loop again right away: a host gives
+            //    only one URL per claim, so this is what keeps the downloads coming.
+            if (!dispatched)
+            {
+                std::this_thread::sleep_for(
+                    std::chrono::milliseconds(50)
+                );
+            }
 
             // If a DB write failed, retry it after a short delay.
             if (database_retry_needed)
