@@ -4,9 +4,12 @@
 
 #include <cctype>
 #include <chrono>
+#include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 
 #if defined(_WIN32)
     #include <windows.h>
@@ -127,6 +130,35 @@ namespace
 
         return args[0].get<std::string>();
     }
+
+
+    const char* crawlerStateName(crawler_state state)
+    {
+        switch (state)
+        {
+            case crawler_state::running:  return "running";
+            case crawler_state::stopping: return "stopping";
+            default:                      return "stopped";
+        }
+    }
+
+
+    // What the Discovery window and the Disk Status window show.
+    // "documents" comes from the search cache, so it can lag by up to 30 s.
+    json crawlerStatus(engine& eng)
+    {
+        json status;
+
+        status["state"]     = crawlerStateName(eng.crawlerState());
+        status["documents"] = eng.cachedDocumentCount();
+
+        std::error_code ec;
+        const auto bytes = std::filesystem::file_size(eng.databasePath(), ec);
+
+        status["db_bytes"] = ec ? 0 : static_cast<std::uint64_t>(bytes);
+
+        return status;
+    }
 }
 
 
@@ -217,6 +249,73 @@ void registerBindings(webview::webview& w, engine& eng)
             }
 
             return toJsonString(json{{"success", true}});
+        }
+        catch (const std::exception& e)
+        {
+            return toJsonString(json{
+                {"success", false},
+                {"error", e.what()}
+            });
+        }
+    });
+
+
+    // ---------- Crawler status ----------
+    w.bind("crowCrawlerStatus", [&eng](const std::string&) -> std::string
+    {
+        json response = crawlerStatus(eng);
+
+        response["success"] = true;
+
+        return toJsonString(response);
+    });
+
+
+    // ---------- Crawler on / off ----------
+    // JavaScript sends one boolean: true = start, false = stop.
+    // Both calls return immediately; stopping finishes in the background
+    // (the state is "stopping" until the in-flight downloads are done).
+    w.bind("crowCrawlerSet", [&eng](const std::string& request) -> std::string
+    {
+        try
+        {
+            const json args = json::parse(request);
+
+            if (!args.is_array() || args.empty() || !args[0].is_boolean())
+            {
+                throw std::invalid_argument("Invalid crawler request.");
+            }
+
+            const bool enable = args[0].get<bool>();
+
+            if (enable)
+            {
+                eng.startCrawler();   // false just means "already running or stopping"
+            }
+            else
+            {
+                eng.stopCrawler();    // false just means "was not running"
+            }
+
+            // Report what the crawler is doing now. Being in the requested
+            // state already counts as success; the only real failure is
+            // asking to start while the last run is still stopping.
+            json response = crawlerStatus(eng);
+
+            const auto state = eng.crawlerState();
+
+            const bool ok = enable
+                ? state == crawler_state::running
+                : state != crawler_state::running;
+
+            response["success"] = ok;
+
+            if (!ok)
+            {
+                response["error"] = "Still stopping. Try again in a moment.";
+            }
+
+            return toJsonString(response);
         }
         catch (const std::exception& e)
         {

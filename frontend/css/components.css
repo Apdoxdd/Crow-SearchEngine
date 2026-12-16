@@ -1,7 +1,8 @@
 /* ==========================================================
-   components.css  -  buttons, search bar, windows, tabs
+   components.css  -  buttons, search bar, windows, tabs,
+   crawler panel
    Reusable pieces. Page-specific layout lives in home.css and
-   results.css (later steps).
+   results.css.
    ========================================================== */
 
 .icon-slot--md { width: 24px; height: 24px; }
@@ -36,6 +37,41 @@
     font-family: var(--font-mono);
     font-size: var(--text-sm);
     letter-spacing: 0.05em;
+}
+
+/* Full-width button whose label may wrap onto two lines. */
+.btn--wide {
+    display: block;
+    width: calc(100% - 2 * var(--space-1));
+    margin: 0 auto;
+    white-space: normal;
+    text-align: center;
+    line-height: 1.25;
+}
+
+/* Greyed out while something is in progress. */
+.btn:disabled {
+    opacity: 0.55;
+    cursor: default;
+}
+
+.btn:disabled:hover,
+.btn:disabled:active {
+    background: var(--paper);
+    color: var(--ink);
+}
+
+/* "On" / pressed: inverted, like a selected icon label. */
+.btn--on,
+.btn--on:hover {
+    background: var(--ink);
+    color: var(--paper);
+}
+
+.btn--on:disabled:hover,
+.btn--on:disabled:active {
+    background: var(--ink);
+    color: var(--paper);
 }
 
 /* ---------- Search bar (built by js/components/search-bar.js) ---------- */
@@ -207,4 +243,113 @@
     padding-bottom: calc(var(--space-1) + 2px);
     background: var(--paper);
     font-weight: 600;
+}
+
+/* ---------- Crawler panel (built by js/components/crawler-toggle.js) ----------
+   The root gets one of: is-off, is-running, is-stopping, is-unavailable. */
+.crawler {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+}
+
+.crawler__status {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-weight: 600;
+}
+
+/* Square indicator light: empty = off, filled + blinking = running. */
+.crawler__led {
+    flex: none;
+    width: 12px;
+    height: 12px;
+    border: var(--border-thin);
+    background: var(--paper);
+}
+
+.crawler.is-running .crawler__led {
+    background: var(--ink);
+    animation: crawler-blink 1s steps(1) infinite;
+}
+
+.crawler.is-stopping .crawler__led {
+    background: var(--ink);
+}
+
+.crawler.is-unavailable .crawler__led {
+    border-style: dashed;
+}
+
+/* Three dots that appear one after another. */
+.crawler__dots[hidden] {
+    display: none;
+}
+
+.crawler__dots span {
+    animation: crawler-dot 1.2s steps(1, end) infinite backwards;
+}
+
+.crawler__dots span:nth-child(2) { animation-delay: 0.3s; }
+.crawler__dots span:nth-child(3) { animation-delay: 0.6s; }
+
+/* Classic Mac "barber pole" progress bar (1-bit stripes). */
+.crawler__bar {
+    height: 14px;
+    border: var(--border);
+    background: repeating-linear-gradient(
+        135deg,
+        var(--ink) 0 4px,
+        var(--paper) 4px 8px
+    );
+    background-size: 11.3px 11.3px;
+    animation: crawler-march 0.6s linear infinite;
+}
+
+.crawler__bar[hidden] {
+    display: none;
+}
+
+.crawler__error {
+    padding: var(--space-1) var(--space-2);
+    background: var(--ink);
+    color: var(--paper);
+    font-size: var(--text-sm);
+}
+
+.crawler__error[hidden] {
+    display: none;
+}
+
+/* The "uses data and space" warning: deliberately small. */
+.crawler__note {
+    font-size: var(--text-xs);
+    line-height: 1.35;
+}
+
+@keyframes crawler-blink {
+    50% { background: var(--paper); }
+}
+
+@keyframes crawler-dot {
+    0%       { opacity: 0; }
+    25%, 100% { opacity: 1; }
+}
+
+@keyframes crawler-march {
+    to { background-position: 11.3px 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .crawler__led,
+    .crawler__bar,
+    .crawler__dots span {
+        animation: none;
+    }
+}
+
+/* Document count line in the Disk Status window. */
+.disk__docs {
+    font-size: var(--text-sm);
 }
