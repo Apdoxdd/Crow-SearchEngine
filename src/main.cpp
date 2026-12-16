@@ -4,9 +4,42 @@
 #include <exception>
 #include <iostream>
 #include <string>
+#include <algorithm>
+#ifndef _WIN32
+#include <sys/resource.h>
+#endif
+
+// the crawler opens many sockets at once and SQLite needs spare descriptors too,
+// the default limit (often 1024) is too low. a process may raise its own soft limit
+// up to the hard limit without root
+static void raiseFileDescriptorLimit()
+{
+#ifndef _WIN32
+    rlimit limit{};
+
+    if (getrlimit(RLIMIT_NOFILE, &limit) != 0)
+        return;
+
+    // biggest first: macOS refuses anything above 10240
+    for (const rlim_t wanted : {rlim_t(65536), rlim_t(10240), rlim_t(4096)})
+    {
+        const rlim_t target = std::min(wanted, limit.rlim_max);
+
+        if (target <= limit.rlim_cur)
+            return;   // already high enough
+
+        rlimit next = limit;
+        next.rlim_cur = target;
+
+        if (setrlimit(RLIMIT_NOFILE, &next) == 0)
+            return;
+    }
+#endif
+}
 
 int main()
 {
+	    raiseFileDescriptorLimit();
     try
     {
         {
