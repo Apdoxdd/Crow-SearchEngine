@@ -68,7 +68,7 @@
     --text-xl: 22px;
 
     /* ---------- Fixed chrome heights (used by layout.css) ---------- */
-    --menubar-height: 30px;
+    --menubar-height: 0px;    /* there is no menu bar any more; layouts that use this still work */
     --footer-height:  32px;
 }
 

@@ -13,7 +13,7 @@
     --u: clamp(0.75px, calc(100vw / 1280), 1.5px);
 
     position: relative;
-    padding-top: calc(66 * var(--u));
+    padding-top: calc(35 * var(--u));
     padding-left: var(--space-5);
     padding-right: var(--space-5);
 }
@@ -25,7 +25,7 @@
     }
 }
 
-/* ---------- Dotted strip under the menu bar ---------- */
+/* ---------- Dotted strip at the top ---------- */
 .results::before {
     content: "";
     position: absolute;

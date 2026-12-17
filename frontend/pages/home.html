@@ -10,14 +10,17 @@
     <link rel="stylesheet" href="../css/layout.css">
     <link rel="stylesheet" href="../css/components.css">
     <link rel="stylesheet" href="../css/scrollbar.css">
+    <link rel="stylesheet" href="../css/dialog.css">
     <link rel="stylesheet" href="../css/home.css">
 
     <!-- Load order matters: icon.js first; api.js before everything that
          uses CrowAPI; history.js before history-panel.js;
-         crawler-state.js before crawler-toggle.js; search-bar.js before home.js -->
+         crawler-state.js before crawler-toggle.js; search-bar.js and
+         dialog.js before home.js -->
     <script src="../js/components/icon.js" defer></script>
     <script src="../js/components/menubar.js" defer></script>
     <script src="../js/components/search-bar.js" defer></script>
+    <script src="../js/components/dialog.js" defer></script>
     <script src="../js/api.js" defer></script>
     <script src="../js/components/history.js" defer></script>
     <script src="../js/components/history-panel.js" defer></script>
@@ -27,8 +30,6 @@
 </head>
 
 <body>
-
-    <div id="menubar" class="menubar"></div>
 
     <main class="stage home">
 
@@ -42,16 +43,12 @@
             </div>
         </header>
 
-        <!-- Band 2: tabs on a grey grid (look only for now) -->
+        <!-- Band 2: tabs on a grey grid. Web is the default; AI Overview is not built yet. -->
         <div class="band surface-tint band--tabs">
             <div class="band__inner">
                 <nav class="tabs" aria-label="Search type">
                     <button type="button" class="tab is-active" aria-selected="true">Web</button>
-                    <button type="button" class="tab" aria-selected="false">Images</button>
-                    <button type="button" class="tab" aria-selected="false">Directories</button>
-                    <button type="button" class="tab" aria-selected="false">Software</button>
-                    <button type="button" class="tab" aria-selected="false">News</button>
-                    <button type="button" class="tab" aria-selected="false">MacStuff</button>
+                    <button type="button" class="tab" aria-selected="false" id="ai-overview-tab">AI Overview</button>
                 </nav>
             </div>
         </div>
@@ -63,9 +60,12 @@
 
                     <form id="search-form" data-variant="home"></form>
 
+                    <!-- Tip: a picture box in front of a speech box -->
                     <div class="tip">
-                        <span data-icon="avatar" data-size="lg"></span>
-                        <div>
+                        <span class="tip__avatar">
+                            <span data-icon="avatar" data-size="lg"></span>
+                        </span>
+                        <div class="tip__bubble">
                             <p class="tip__title">Crow sez…</p>
                             <p>Just search, it's that simple.</p>
                         </div>
@@ -174,7 +174,7 @@
          data-icons="macstuff,folder,scrap,trash"></div>
 
     <footer id="statusbar" class="statusbar"
-            data-text="All rights reserved @  •၊၊||၊|။||||။၊|။||||။၊|။|||။| 0:17"></footer>
+            data-text="All rights reserved © •၊၊||၊|။||||။၊|။||||။၊|။|||။| 0:17"></footer>
 
 </body>
 </html>

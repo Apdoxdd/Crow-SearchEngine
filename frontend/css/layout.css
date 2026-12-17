@@ -1,6 +1,6 @@
 /* ==========================================================
-   layout.css  -  surfaces (grid look), bands, menu bar,
-   desktop icons, status bar, icon slots
+   layout.css  -  surfaces (grid look), bands, desktop icons,
+   status bar (with the clock), icon slots
    Shared by every page.
    ========================================================== */
 
@@ -94,7 +94,7 @@
 .icon-slot--sm { width: 16px; height: 16px; }
 .icon-slot--lg { width: 40px; height: 40px; }
 
-/* ---------- Page area between menu bar and footer ----------
+/* ---------- Page area above the footer ----------
    Used by pages that are one single surface (the results page). */
 .desktop {
     min-height: 100%;
@@ -103,54 +103,6 @@
         var(--icons-gutter)
         calc(var(--footer-height) + var(--space-5))
         var(--space-5);
-}
-
-/* ---------- Menu bar ---------- */
-.menubar {
-    position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    z-index: 100;
-
-    display: flex;
-    align-items: center;
-    height: var(--menubar-height);
-    padding: 0 var(--space-3);
-
-    background: var(--paper);
-    border-bottom: var(--border);
-    user-select: none;
-}
-
-.menubar__apple,
-.menubar__item {
-    display: flex;
-    align-items: center;
-    height: 100%;
-    padding: 0 var(--space-3);
-
-    border: 0;
-    background: transparent;
-    font-size: var(--text-md);
-    font-weight: 600;
-}
-
-.menubar__apple {
-    padding: 0 var(--space-2);
-}
-
-.menubar__apple:hover,
-.menubar__item:hover {
-    background: var(--ink);
-    color: var(--paper);
-}
-
-.menubar__clock {
-    margin-left: auto;
-    padding: 0 var(--space-2);
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
 }
 
 /* ---------- Desktop icons (right edge) ---------- */
@@ -192,7 +144,8 @@
     color: var(--paper);
 }
 
-/* ---------- Status bar (footer) ---------- */
+/* ---------- Status bar (footer) ----------
+   Text on the left; clock and small icons on the right. */
 .statusbar {
     position: fixed;
     left: 0;
@@ -210,6 +163,19 @@
     border-top: var(--border);
     font-size: var(--text-sm);
     user-select: none;
+}
+
+.statusbar__right {
+    display: flex;
+    align-items: center;
+    gap: var(--space-4);
+}
+
+/* The clock keeps the look it had in the old menu bar. */
+.statusbar__clock {
+    font-size: var(--text-md);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
 }
 
 .statusbar__icons {

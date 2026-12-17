@@ -1,20 +1,20 @@
-// menubar.js - builds the menu bar, desktop icons and status bar.
+// menubar.js - builds the desktop icons and the status bar.
+// (The menu bar itself was removed. The file keeps its name so the
+// pages' <script> tags do not change.)
 //
 // Markup each page provides (all optional):
-//
-//   <div id="menubar" class="menubar"
-//        data-menus="File,Edit,Search,View,Special"></div>
 //
 //   <div id="desk-icons" class="desk-icons"
 //        data-icons="macstuff,folder,scrap,trash"></div>
 //
 //   <footer id="statusbar" class="statusbar"
 //           data-text="Footer text here"></footer>
+//
+// The status bar gets the text on the left, and the clock plus three
+// small icons on the right.
 
 (function () {
     "use strict";
-
-    const DEFAULT_MENUS = ["File", "Edit", "Search", "View", "Special"];
 
     // key used in data-icons  ->  icon file name + visible label
     const DESKTOP_ICONS = {
@@ -36,7 +36,7 @@
     }
 
 
-    // ---------- Menu bar ----------
+    // ---------- Clock ----------
 
     function formatTime(date) {
         // Fixed locale so the clock always reads like "10:48 AM".
@@ -45,34 +45,6 @@
             minute: "2-digit",
             hour12: true
         });
-    }
-
-    function mountMenubar(root) {
-
-        const menus = splitList(root.dataset.menus, DEFAULT_MENUS);
-
-        const apple = document.createElement("button");
-        apple.type = "button";
-        apple.className = "menubar__apple";
-        apple.setAttribute("aria-label", "Apple menu");
-        apple.appendChild(window.CrowIcon.create("apple", "sm"));
-        root.appendChild(apple);
-
-        menus.forEach((name) => {
-            const item = document.createElement("button");
-            item.type = "button";
-            item.className = "menubar__item";
-            item.textContent = name;
-            root.appendChild(item);
-        });
-
-        const clock = document.createElement("time");
-        clock.className = "menubar__clock";
-        root.appendChild(clock);
-
-        const tick = () => { clock.textContent = formatTime(new Date()); };
-        tick();
-        setInterval(tick, 10000);
     }
 
 
@@ -131,6 +103,17 @@
         text.className = "statusbar__text";
         text.textContent = root.dataset.text || "";
 
+        // Right side: the clock, then the small icons.
+        const right = document.createElement("span");
+        right.className = "statusbar__right";
+
+        const clock = document.createElement("time");
+        clock.className = "statusbar__clock";
+
+        const tick = () => { clock.textContent = formatTime(new Date()); };
+        tick();
+        setInterval(tick, 10000);
+
         const icons = document.createElement("span");
         icons.className = "statusbar__icons";
 
@@ -138,7 +121,8 @@
             icons.appendChild(window.CrowIcon.create(name, "sm"));
         });
 
-        root.append(text, icons);
+        right.append(clock, icons);
+        root.append(text, right);
     }
 
 
@@ -146,11 +130,9 @@
 
     function mount() {
 
-        const menubar = document.getElementById("menubar");
         const deskIcons = document.getElementById("desk-icons");
         const statusbar = document.getElementById("statusbar");
 
-        if (menubar)   { mountMenubar(menubar); }
         if (deskIcons) { mountDesktopIcons(deskIcons); }
         if (statusbar) { mountStatusbar(statusbar); }
     }

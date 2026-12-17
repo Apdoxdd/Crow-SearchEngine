@@ -27,7 +27,7 @@ searchForm.addEventListener("submit", (event) => {
 });
 
 
-// Any element with data-query (Categories, Trending) searches that text.
+// Any element with data-query (History, Trending) searches that text.
 document.addEventListener("click", (event) => {
 
     const target = event.target.closest("[data-query]");
@@ -42,20 +42,18 @@ document.addEventListener("click", (event) => {
 });
 
 
-// Tabs: only the active look changes for now.
-// Searching is still web-only, so the other tabs do nothing yet.
-const tabs = document.querySelectorAll(".tabs .tab");
+// Tabs: Web is the one that works. AI Overview is not built yet, so it
+// opens a "Coming soon!" box and Web stays selected.
+const aiOverviewTab = document.getElementById("ai-overview-tab");
 
-tabs.forEach((tab) => {
+if (aiOverviewTab) {
 
-    tab.addEventListener("click", () => {
+    aiOverviewTab.addEventListener("click", () => {
 
-        tabs.forEach((other) => {
-            const active = other === tab;
-            other.classList.toggle("is-active", active);
-            other.setAttribute("aria-selected", String(active));
+        window.CrowDialog.alert({
+            title: "AI Overview",
+            heading: "Coming soon!",
+            message: "AI Overview isn't ready yet. Check back in a future update."
         });
-
     });
-
-});
+}

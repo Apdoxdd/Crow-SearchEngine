@@ -12,7 +12,7 @@ void runWebView(engine& eng)
     // Create the native WebView window.
     webview::webview w(true, nullptr);
 
-    w.set_title("Crow Search Engine");
+    w.set_title("Ctrl-F");
     w.set_size(1100, 750, WEBVIEW_HINT_NONE);
 
     // Register JavaScript <-> C++ communication.
