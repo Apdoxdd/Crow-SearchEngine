@@ -20,7 +20,7 @@ namespace
     {
         crawler_config config;
         config.worker_count = 2;
-        config.max_concurrent_downloads_per_worker = 200;
+        config.max_concurrent_downloads_per_worker = 150;
         config.database_batch_size = 500;
         config.stats_every_pages = 1000;
         config.stats_interval = std::chrono::seconds(60);
