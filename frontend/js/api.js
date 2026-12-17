@@ -5,6 +5,10 @@
 //   CrowAPI.crawlerStatus()      -> { success, state, documents, db_bytes } or null
 //                                   (null = no native backend, e.g. browser preview)
 //   CrowAPI.setCrawler(enabled)  -> { success, state, documents, db_bytes, error? }
+//   CrowAPI.historyList()        -> { success, entries: [{ query, time }] } or null
+//   CrowAPI.historyAdd(query)    -> { success } or null
+//   CrowAPI.historyRemove(query) -> { success } or null
+//   CrowAPI.historyClear()       -> { success } or null
 
 (function () {
     "use strict";
@@ -16,6 +20,17 @@
         return typeof response === "string"
             ? JSON.parse(response)
             : response;
+    }
+
+
+    // Calls a native function if it exists. Resolves to null when it does not.
+    async function callNative(name, ...args) {
+
+        if (typeof window[name] !== "function") {
+            return null;
+        }
+
+        return parseResponse(await window[name](...args));
     }
 
 
@@ -39,11 +54,7 @@
         // Resolves to true when the app handled it, false otherwise.
         async openUrl(url) {
 
-            if (typeof window.crowOpenUrl !== "function") {
-                return false;
-            }
-
-            const parsed = parseResponse(await window.crowOpenUrl(url));
+            const parsed = await callNative("crowOpenUrl", url);
 
             return Boolean(parsed && parsed.success);
         },
@@ -52,11 +63,7 @@
         // Current crawler state. Resolves to null when there is no backend.
         async crawlerStatus() {
 
-            if (typeof window.crowCrawlerStatus !== "function") {
-                return null;
-            }
-
-            return parseResponse(await window.crowCrawlerStatus());
+            return callNative("crowCrawlerStatus");
         },
 
 
@@ -68,6 +75,28 @@
             }
 
             return parseResponse(await window.crowCrawlerSet(Boolean(enabled)));
+        },
+
+
+        // Search history. All four resolve to null when there is no backend.
+        async historyList() {
+
+            return callNative("crowHistoryList");
+        },
+
+        async historyAdd(query) {
+
+            return callNative("crowHistoryAdd", String(query));
+        },
+
+        async historyRemove(query) {
+
+            return callNative("crowHistoryRemove", String(query));
+        },
+
+        async historyClear() {
+
+            return callNative("crowHistoryClear");
         }
 
     };

@@ -1,18 +1,56 @@
 /* ==========================================================
    results.css  -  results page layout only
+
+   Every size here was measured from the mockup (1280 px wide)
+   and is written as a multiple of --u, "one mockup pixel".
+   --u is 1/1280 of the window width (kept between 0.75px and
+   1.5px), so the page keeps the mockup's proportions at any
+   window size. To make the whole page bigger or smaller,
+   change --u below.
    ========================================================== */
 
-/* ---------- Header / logo ---------- */
+.results {
+    --u: clamp(0.75px, calc(100vw / 1280), 1.5px);
+
+    position: relative;
+    padding-top: calc(66 * var(--u));
+    padding-left: var(--space-5);
+    padding-right: var(--space-5);
+}
+
+/* In a narrow window keep clear of the desktop icons. */
+@media (max-width: 1100px) {
+    .results {
+        padding-right: var(--icons-gutter);
+    }
+}
+
+/* ---------- Dotted strip under the menu bar ---------- */
+.results::before {
+    content: "";
+    position: absolute;
+    top: var(--menubar-height);
+    left: 0;
+    right: 0;
+    height: calc(15 * var(--u));
+
+    background-color: var(--paper);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4'%3E%3Cpath d='M0 0h1v1H0zM2 1h1v1H2zM1 2h1v1H1z'/%3E%3C/svg%3E");
+    image-rendering: pixelated;
+    box-shadow: inset 0 -1px 0 #bdbdbd;
+}
+
+/* ---------- Logo ---------- */
 .results-header {
     display: flex;
     justify-content: center;
-    padding: var(--space-3) 0 var(--space-5);
+    margin-bottom: calc(18 * var(--u));
 }
 
 .results-logo {
     display: inline-flex;
     align-items: center;
-    gap: var(--space-3);
+    gap: calc(19 * var(--u));
     text-decoration: none;
 }
 
@@ -21,52 +59,132 @@
     color: inherit;
 }
 
-.results-logo__text {
-    font-family: var(--font-display);
-    font-size: 64px;
-    font-weight: 700;
-    letter-spacing: 0.12em;
-    line-height: 1;
+.results-logo__letters {
+    display: block;
+    height: calc(69 * var(--u));
+    width: auto;
 }
 
-/* ---------- Search bar on this page ---------- */
+.results .icon-slot--logo {
+    width: calc(60 * var(--u));
+    height: calc(74 * var(--u));
+}
+
+/* ---------- Search bar (this page's look) ---------- */
 .results .searchbar--results {
-    max-width: 640px;
+    width: calc(527 * var(--u));
+    max-width: 100%;
+    min-height: calc(72 * var(--u));
+    gap: calc(12 * var(--u));
+    margin: 0 auto;
+    padding: 0 calc(15 * var(--u)) 0 calc(18 * var(--u));
+
+    /* double ring: border, 5px gap, inner line */
+    box-shadow:
+        var(--shadow),
+        inset 0 0 0 5px var(--paper),
+        inset 0 0 0 7px var(--ink);
+}
+
+/* No separate box around the text: it sits directly in the frame. */
+.results .searchbar__field {
+    gap: calc(12 * var(--u));
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+}
+
+.results .searchbar__field:focus-within {
+    outline: 0;
+}
+
+.results .searchbar__field .icon-slot {
+    flex: none;
+    width: calc(30 * var(--u));
+    height: calc(30 * var(--u));
+}
+
+.results .searchbar__input {
+    padding: 0;
+    font-size: calc(25 * var(--u));
+}
+
+/* ENTER key with the "Lucky Find" caption under it */
+.results .searchbar__enter {
+    gap: calc(4 * var(--u));
+}
+
+.results .searchbar__enter .btn {
+    margin: 0;
+    padding: calc(5 * var(--u)) calc(12 * var(--u));
+
+    font-family: var(--font-ui);
+    font-size: calc(13 * var(--u));
+    letter-spacing: 0;
+
+    border-radius: 7px;
+    background: var(--paper-2);
+    box-shadow:
+        inset 0 0 0 2px var(--paper),
+        inset 0 -3px 0 #d0d0d0,
+        2px 2px 0 var(--ink);
+}
+
+.results .searchbar__enter .btn:active {
+    background: var(--ink);
+    color: var(--paper);
+    box-shadow: none;
+}
+
+.results .searchbar__caption {
+    font-size: calc(13 * var(--u));
 }
 
 /* ---------- Results column ---------- */
 .results-wrap {
-    max-width: 840px;
-    margin: var(--space-5) auto 0;
+    width: calc(829 * var(--u));
+    max-width: 100%;
+    margin: calc(26 * var(--u)) auto 0;
 }
 
+/* "Top 50 results (0.004 seconds)" lines up with the card text. */
 .results-status {
-    margin-bottom: var(--space-3);
-    font-size: var(--text-sm);
+    margin-bottom: calc(12 * var(--u));
+    padding-left: calc(19 * var(--u));
+    font-size: calc(14 * var(--u));
+    line-height: calc(18 * var(--u));
 }
 
 /* ---------- Result card (built by js/components/result-card.js) ---------- */
 .result-card {
-    margin-bottom: var(--space-4);
-    padding: var(--space-3) var(--space-4);
+    margin-bottom: calc(12 * var(--u));
+    padding: calc(10 * var(--u)) calc(17 * var(--u));
 }
 
 .result-card__title {
-    font-size: var(--text-xl);
+    font-size: calc(17.5 * var(--u));
+    line-height: calc(20 * var(--u));
     font-weight: 700;
-    line-height: 1.2;
+}
+
+.result-card__title a {
+    text-decoration-thickness: 1.5px;
+    text-underline-offset: 2px;
 }
 
 .result-card__url {
-    margin-top: 2px;
-    font-family: var(--font-mono);
-    font-size: var(--text-sm);
+    margin: 0;
+    font-family: var(--font-ui);
+    font-size: calc(14.5 * var(--u));
+    line-height: calc(17 * var(--u));
     overflow-wrap: anywhere;
 }
 
 .result-card__desc {
-    margin-top: var(--space-1);
-    font-size: var(--text-md);
+    margin: 0;
+    font-size: calc(14 * var(--u));
+    line-height: calc(17 * var(--u));
 }
 
 /* ---------- Message box (searching, errors, no results) ---------- */
@@ -80,21 +198,28 @@
     display: flex;
     justify-content: center;
     align-items: center;
-    gap: var(--space-4);
-    margin-top: var(--space-5);
+    width: fit-content;
+    margin: calc(14 * var(--u)) auto 0;
+    padding: calc(4 * var(--u)) calc(8 * var(--u));
+
+    background: var(--paper);
+    border-radius: 6px;
+    font-size: calc(14 * var(--u));
 }
 
 .pager[hidden] {
     display: none;
 }
 
+.pager__link,
+.pager__current {
+    padding: 2px calc(10.5 * var(--u));   /* two sides = the mockup's 21px gap */
+}
+
 .pager__link {
-    padding: 2px var(--space-1);
     border: 0;
     background: transparent;
-    text-decoration: underline;
-    text-decoration-thickness: 2px;
-    text-underline-offset: 3px;
+    text-decoration: none;
 }
 
 .pager__link:hover:not([disabled]) {
@@ -103,7 +228,6 @@
 }
 
 .pager__link[disabled] {
-    text-decoration: none;
     opacity: 0.4;
     cursor: default;
 }

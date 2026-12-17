@@ -2,14 +2,18 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
+#include <fstream>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <vector>
 
 #if defined(_WIN32)
     #include <windows.h>
@@ -32,6 +36,10 @@ namespace
     // How many results one search asks the engine for.
     // The page shows them 5 at a time, so 50 gives 10 pages.
     constexpr int kMaxResults = 50;
+
+    // Search history limits.
+    constexpr std::size_t kMaxHistory = 200;
+    constexpr std::size_t kMaxQueryLength = 500;   // bytes
 
 
     bool startsWithIgnoreCase(const std::string& text, const std::string& prefix)
@@ -159,6 +167,180 @@ namespace
 
         return status;
     }
+
+
+    // ---------- Search history ----------
+    // Kept in a small JSON file next to the database:
+    //   { "entries": [ { "query": "...", "time": 1734430000 }, ... ] }
+    // Newest first. "time" is seconds since 1970.
+
+    struct history_entry
+    {
+        std::string query;
+        std::int64_t time = 0;
+    };
+
+    // The bindings run one at a time on the UI thread; the lock is just a safety net.
+    std::mutex historyMutex;
+
+
+    std::filesystem::path historyPath(engine& eng)
+    {
+        return std::filesystem::path(eng.databasePath()).parent_path()
+             / "search_history.json";
+    }
+
+
+    // "  mac   os " -> "mac os", and never longer than kMaxQueryLength bytes.
+    std::string cleanQuery(const std::string& text)
+    {
+        std::string result;
+        bool pendingSpace = false;
+
+        for (const char c : text)
+        {
+            if (std::isspace(static_cast<unsigned char>(c)))
+            {
+                pendingSpace = !result.empty();
+                continue;
+            }
+
+            if (pendingSpace)
+            {
+                result += ' ';
+                pendingSpace = false;
+            }
+
+            result += c;
+        }
+
+        if (result.size() > kMaxQueryLength)
+        {
+            // Do not cut a multi-byte character in half.
+            std::size_t cut = kMaxQueryLength;
+
+            while (cut > 0
+                   && (static_cast<unsigned char>(result[cut]) & 0xC0) == 0x80)
+            {
+                --cut;
+            }
+
+            result.resize(cut);
+        }
+
+        return result;
+    }
+
+
+    // A missing or damaged file simply means "no history".
+    std::vector<history_entry> loadHistory(const std::filesystem::path& path)
+    {
+        std::vector<history_entry> entries;
+
+        std::ifstream file(path);
+
+        if (!file)
+        {
+            return entries;
+        }
+
+        const json data = json::parse(file, nullptr, false);
+
+        if (data.is_discarded() || !data.is_object()
+            || !data.contains("entries") || !data["entries"].is_array())
+        {
+            return entries;
+        }
+
+        for (const auto& item : data["entries"])
+        {
+            if (!item.is_object()
+                || !item.contains("query") || !item["query"].is_string())
+            {
+                continue;
+            }
+
+            history_entry entry;
+
+            entry.query = item["query"].get<std::string>();
+
+            if (item.contains("time") && item["time"].is_number_integer())
+            {
+                entry.time = item["time"].get<std::int64_t>();
+            }
+
+            entries.push_back(std::move(entry));
+        }
+
+        return entries;
+    }
+
+
+    // Writes to a temporary file first, then swaps it in, so a crash
+    // cannot leave a half-written history behind.
+    bool saveHistory(const std::filesystem::path& path,
+                     const std::vector<history_entry>& entries)
+    {
+        json data;
+
+        data["entries"] = json::array();
+
+        for (const auto& entry : entries)
+        {
+            data["entries"].push_back({
+                {"query", entry.query},
+                {"time", entry.time}
+            });
+        }
+
+        const std::filesystem::path temp = path.string() + ".tmp";
+
+        {
+            std::ofstream out(temp, std::ios::trunc);
+
+            if (!out)
+            {
+                return false;
+            }
+
+            out << toJsonString(data);
+
+            if (!out)
+            {
+                return false;
+            }
+        }
+
+        std::error_code ec;
+        std::filesystem::rename(temp, path, ec);
+
+        return !ec;
+    }
+
+
+    json historyResponse(const std::vector<history_entry>& entries)
+    {
+        json response;
+
+        response["success"] = true;
+        response["entries"] = json::array();
+
+        for (const auto& entry : entries)
+        {
+            response["entries"].push_back({
+                {"query", entry.query},
+                {"time", entry.time}
+            });
+        }
+
+        return response;
+    }
+
+
+    json failure(const std::exception& e)
+    {
+        return json{{"success", false}, {"error", e.what()}};
+    }
 }
 
 
@@ -220,10 +402,7 @@ void registerBindings(webview::webview& w, engine& eng)
         }
         catch (const std::exception& e)
         {
-            return toJsonString(json{
-                {"success", false},
-                {"error", e.what()}
-            });
+            return toJsonString(failure(e));
         }
     });
 
@@ -252,10 +431,7 @@ void registerBindings(webview::webview& w, engine& eng)
         }
         catch (const std::exception& e)
         {
-            return toJsonString(json{
-                {"success", false},
-                {"error", e.what()}
-            });
+            return toJsonString(failure(e));
         }
     });
 
@@ -319,10 +495,136 @@ void registerBindings(webview::webview& w, engine& eng)
         }
         catch (const std::exception& e)
         {
-            return toJsonString(json{
-                {"success", false},
-                {"error", e.what()}
-            });
+            return toJsonString(failure(e));
+        }
+    });
+
+
+    // ---------- History: list ----------
+    w.bind("crowHistoryList", [&eng](const std::string&) -> std::string
+    {
+        try
+        {
+            std::lock_guard<std::mutex> lock(historyMutex);
+
+            return toJsonString(historyResponse(loadHistory(historyPath(eng))));
+        }
+        catch (const std::exception& e)
+        {
+            return toJsonString(failure(e));
+        }
+    });
+
+
+    // ---------- History: remember a search ----------
+    // Searching for something already in the list moves it to the top.
+    w.bind("crowHistoryAdd", [&eng](const std::string& request) -> std::string
+    {
+        try
+        {
+            const std::string query = cleanQuery(
+                firstStringArg(request, "Invalid history request.")
+            );
+
+            if (query.empty())
+            {
+                throw std::invalid_argument("Empty search.");
+            }
+
+            const auto now = static_cast<std::int64_t>(
+                std::chrono::duration_cast<std::chrono::seconds>(
+                    std::chrono::system_clock::now().time_since_epoch()
+                ).count()
+            );
+
+            std::lock_guard<std::mutex> lock(historyMutex);
+
+            const auto path = historyPath(eng);
+            auto entries = loadHistory(path);
+
+            entries.erase(
+                std::remove_if(entries.begin(), entries.end(),
+                    [&query](const history_entry& entry)
+                    {
+                        return entry.query == query;
+                    }),
+                entries.end()
+            );
+
+            entries.insert(entries.begin(), history_entry{query, now});
+
+            if (entries.size() > kMaxHistory)
+            {
+                entries.resize(kMaxHistory);
+            }
+
+            if (!saveHistory(path, entries))
+            {
+                throw std::runtime_error("Could not save the history.");
+            }
+
+            return toJsonString(json{{"success", true}});
+        }
+        catch (const std::exception& e)
+        {
+            return toJsonString(failure(e));
+        }
+    });
+
+
+    // ---------- History: forget one search ----------
+    w.bind("crowHistoryRemove", [&eng](const std::string& request) -> std::string
+    {
+        try
+        {
+            const std::string query =
+                firstStringArg(request, "Invalid history request.");
+
+            std::lock_guard<std::mutex> lock(historyMutex);
+
+            const auto path = historyPath(eng);
+            auto entries = loadHistory(path);
+
+            entries.erase(
+                std::remove_if(entries.begin(), entries.end(),
+                    [&query](const history_entry& entry)
+                    {
+                        return entry.query == query;
+                    }),
+                entries.end()
+            );
+
+            if (!saveHistory(path, entries))
+            {
+                throw std::runtime_error("Could not save the history.");
+            }
+
+            return toJsonString(json{{"success", true}});
+        }
+        catch (const std::exception& e)
+        {
+            return toJsonString(failure(e));
+        }
+    });
+
+
+    // ---------- History: forget everything ----------
+    w.bind("crowHistoryClear", [&eng](const std::string&) -> std::string
+    {
+        try
+        {
+            std::lock_guard<std::mutex> lock(historyMutex);
+
+            if (!saveHistory(historyPath(eng), {}))
+            {
+                throw std::runtime_error("Could not clear the history.");
+            }
+
+            return toJsonString(json{{"success", true}});
+        }
+        catch (const std::exception& e)
+        {
+            return toJsonString(failure(e));
         }
     });
 }

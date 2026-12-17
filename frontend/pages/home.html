@@ -9,14 +9,18 @@
     <link rel="stylesheet" href="../css/base.css">
     <link rel="stylesheet" href="../css/layout.css">
     <link rel="stylesheet" href="../css/components.css">
+    <link rel="stylesheet" href="../css/scrollbar.css">
     <link rel="stylesheet" href="../css/home.css">
 
-    <!-- Load order matters: icon.js first; api.js, then crawler-state.js,
-         then crawler-toggle.js; search-bar.js before home.js -->
+    <!-- Load order matters: icon.js first; api.js before everything that
+         uses CrowAPI; history.js before history-panel.js;
+         crawler-state.js before crawler-toggle.js; search-bar.js before home.js -->
     <script src="../js/components/icon.js" defer></script>
     <script src="../js/components/menubar.js" defer></script>
     <script src="../js/components/search-bar.js" defer></script>
     <script src="../js/api.js" defer></script>
+    <script src="../js/components/history.js" defer></script>
+    <script src="../js/components/history-panel.js" defer></script>
     <script src="../js/components/crawler-state.js" defer></script>
     <script src="../js/components/crawler-toggle.js" defer></script>
     <script src="../js/home.js" defer></script>
@@ -76,23 +80,14 @@
             <div class="band__inner">
                 <div class="home-panels">
 
-                    <!-- Categories -->
-                    <section class="window">
+                    <!-- History: past searches (built by history-panel.js) -->
+                    <section id="history-panel" class="window">
                         <header class="window__titlebar">
                             <span class="window__box"></span>
-                            <h2 class="window__title">Categories</h2>
+                            <h2 class="window__title">History</h2>
                             <span class="window__box window__box--zoom"></span>
                         </header>
-                        <div class="window__body window__body--scroll">
-                            <ul class="link-list">
-                                <li><span data-icon="folder" data-size="md"></span><a href="#" data-query="Software Archive">Software Archive</a></li>
-                                <li><span data-icon="folder" data-size="md"></span><a href="#" data-query="Classic Mac History">Classic Mac History</a></li>
-                                <li><span data-icon="folder" data-size="md"></span><a href="#" data-query="User Groups">User Groups</a></li>
-                                <li><span data-icon="folder" data-size="md"></span><a href="#" data-query="HyperCard Stacks">HyperCard Stacks</a></li>
-                                <li><span data-icon="folder" data-size="md"></span><a href="#" data-query="Mac BBS">Mac BBS</a></li>
-                                <li><span data-icon="folder" data-size="md"></span><a href="#" data-query="Vintage Hardware">Vintage Hardware</a></li>
-                            </ul>
-                        </div>
+                        <div class="window__body"></div>
                     </section>
 
                     <!-- Trending & Popular Results -->
@@ -102,7 +97,7 @@
                             <h2 class="window__title">Trending &amp; Popular Results</h2>
                             <span class="window__box window__box--zoom"></span>
                         </header>
-                        <div class="window__body window__body--scroll">
+                        <div class="window__body mac-scroll">
                             <ul class="feed">
                                 <li>
                                     <span data-icon="doc" data-size="lg"></span>
@@ -139,7 +134,7 @@
                         </div>
                     </section>
 
-                    <!-- Right column -->
+                    <!-- Right column: Discovery, then Disk Status -->
                     <div class="home-side">
 
                         <!-- Discovery: turns the crawler on and off (built by crawler-toggle.js) -->
@@ -150,24 +145,6 @@
                                 <span class="window__box window__box--zoom"></span>
                             </header>
                             <div class="window__body"></div>
-                        </section>
-
-                        <section class="window">
-                            <header class="window__titlebar">
-                                <span class="window__box"></span>
-                                <h2 class="window__title">System Certified</h2>
-                                <span class="window__box window__box--zoom"></span>
-                            </header>
-                            <div class="window__body">
-                                <div class="cert">
-                                    <p class="cert__head">CERTIFIED LINKS</p>
-                                    <ul class="cert__list">
-                                        <li><span data-icon="shield" data-size="sm"></span><span><strong>Cert 1:</strong> Verified Safe</span></li>
-                                        <li><span data-icon="shield" data-size="sm"></span><span><strong>Cert 2:</strong> Mac Compatible</span></li>
-                                        <li><span data-icon="shield" data-size="sm"></span><span><strong>Cert 3:</strong> System 7 Approved</span></li>
-                                    </ul>
-                                </div>
-                            </div>
                         </section>
 
                         <section class="window">
@@ -197,7 +174,7 @@
          data-icons="macstuff,folder,scrap,trash"></div>
 
     <footer id="statusbar" class="statusbar"
-            data-text="Finder Search v1.0 · © 1984-2026 Ctrl-F Network · All Rights Reserved"></footer>
+            data-text="All rights reserved @  •၊၊||၊|။||||။၊|။||||။၊|။|||။| 0:17"></footer>
 
 </body>
 </html>

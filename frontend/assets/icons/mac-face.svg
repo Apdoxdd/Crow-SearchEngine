@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 74" role="img" aria-label="Macintosh">
+  <rect x="1.5" y="1.5" width="57" height="58" rx="6" fill="#ececec" stroke="#000" stroke-width="3"/>
+  <rect x="9" y="9" width="42" height="32" rx="4" fill="#fff" stroke="#000" stroke-width="3"/>
+  <g fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20 17v7M40 17v7"/>
+    <path d="M30 18v8h-3"/>
+    <path d="M23 32.5q7 5 14 0"/>
+  </g>
+  <rect x="35" y="48" width="15" height="2.5" fill="#000"/>
+  <rect x="9.5" y="48.2" width="2.6" height="2.6" fill="#000"/>
+  <rect x="5" y="61" width="50" height="11" fill="#c4c4c4" stroke="#000" stroke-width="2.5"/>
+</svg>

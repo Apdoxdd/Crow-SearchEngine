@@ -95,6 +95,11 @@ async function performSearch(query) {
             throw new Error(response.error || "Search failed.");
         }
 
+        // Remember the search (shown in the History window on the home page).
+        if (window.CrowHistory) {
+            window.CrowHistory.add(query).catch(() => {});
+        }
+
         // Prefer the engine's own timing; fall back to the round trip.
         const seconds = typeof response.elapsed_ms === "number"
             ? response.elapsed_ms / 1000
