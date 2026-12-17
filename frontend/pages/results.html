@@ -18,6 +18,7 @@
     <script src="../js/components/result-card.js" defer></script>
     <script src="../js/components/pager.js" defer></script>
     <script src="../js/api.js" defer></script>
+    <script src="../js/components/history.js" defer></script>
     <script src="../js/results.js" defer></script>
 </head>
 
@@ -26,13 +27,14 @@
     <div id="menubar" class="menubar"
          data-menus="File,Edit,Search,View,Special,Window,Help"></div>
 
-    <main class="desktop results">
+    <main class="desktop surface-grid results">
 
         <!-- Logo: click to go back to the home page -->
         <header class="results-header">
             <a class="results-logo" href="home.html" aria-label="Ctrl F home">
-                <span class="results-logo__text">Ctrl F</span>
-                <span data-icon="mac-face" data-size="xl"></span>
+                <img class="results-logo__letters"
+                     src="../assets/images/logo-ctrl-f.svg" alt="Ctrl F">
+                <span data-icon="mac-face" data-size="logo"></span>
             </a>
         </header>
 

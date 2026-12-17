@@ -1,0 +1,61 @@
+/* ==========================================================
+   scrollbar.css  -  classic Mac scrollbars (1-bit)
+
+   Add the class "mac-scroll" to any element that scrolls
+   vertically. The bar is always shown, like in the mockup.
+   Works in WebKit/Chromium; other browsers get a plain
+   black-and-white bar.
+   ========================================================== */
+
+.mac-scroll {
+    overflow-x: hidden;
+    overflow-y: scroll;
+    scrollbar-color: #000 #f3f3f3;   /* fallback for browsers without ::-webkit-scrollbar */
+}
+
+.mac-scroll::-webkit-scrollbar {
+    width: 20px;
+    height: 20px;
+    background: #fff;
+}
+
+/* Track: the classic 50% grey dither, with a rule on its left. */
+.mac-scroll::-webkit-scrollbar-track {
+    background-color: #fff;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2' height='2'%3E%3Cpath d='M0 0h1v1H0zM1 1h1v1H1z'/%3E%3C/svg%3E");
+    border-left: 2px solid #000;
+}
+
+/* Thumb: a white outlined box. */
+.mac-scroll::-webkit-scrollbar-thumb {
+    background: #fff;
+    border: 2px solid #000;
+}
+
+.mac-scroll::-webkit-scrollbar-thumb:active {
+    background: #000;
+}
+
+/* Arrow buttons at both ends. */
+.mac-scroll::-webkit-scrollbar-button:single-button {
+    display: block;
+    width: 20px;
+    height: 20px;
+    background-color: #fff;
+    background-repeat: no-repeat;
+    background-position: center;
+    background-size: 9px 9px;
+    border: 2px solid #000;
+}
+
+.mac-scroll::-webkit-scrollbar-button:single-button:vertical:decrement {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9' viewBox='0 0 9 9'%3E%3Cpath d='M4.5 1.5 8 7.5H1z'/%3E%3C/svg%3E");
+}
+
+.mac-scroll::-webkit-scrollbar-button:single-button:vertical:increment {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9' viewBox='0 0 9 9'%3E%3Cpath d='M1 1.5h7L4.5 7.5z'/%3E%3C/svg%3E");
+}
+
+.mac-scroll::-webkit-scrollbar-corner {
+    background: #fff;
+}

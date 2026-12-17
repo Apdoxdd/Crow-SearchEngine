@@ -8,3 +8,4 @@ src/indexer/notes.md
 db/search_engine.db
 db/search_engine.db-sh
 db/search_engine.db-wal
+db/search_history.json
