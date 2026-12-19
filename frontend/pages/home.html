@@ -24,6 +24,7 @@
     <script src="../js/api.js" defer></script>
     <script src="../js/components/history.js" defer></script>
     <script src="../js/components/history-panel.js" defer></script>
+    <script src="../js/components/links-panel.js" defer></script>
     <script src="../js/components/crawler-state.js" defer></script>
     <script src="../js/components/crawler-toggle.js" defer></script>
     <script src="../js/home.js" defer></script>
@@ -90,48 +91,15 @@
                         <div class="window__body"></div>
                     </section>
 
-                    <!-- Trending & Popular Results -->
-                    <section class="window">
+                    <!-- Trending & Popular Results: the links in frontend/data/links.json
+                         (built by links-panel.js) -->
+                    <section id="trending-panel" class="window">
                         <header class="window__titlebar">
                             <span class="window__box"></span>
                             <h2 class="window__title">Trending &amp; Popular Results</h2>
                             <span class="window__box window__box--zoom"></span>
                         </header>
-                        <div class="window__body mac-scroll">
-                            <ul class="feed">
-                                <li>
-                                    <span data-icon="doc" data-size="lg"></span>
-                                    <div>
-                                        <a class="feed__title" href="#" data-query="History of Classic Mac OS">History of Classic Mac OS</a>
-                                        <p class="feed__desc">The definitive guide to System 1 through Mac OS 9.</p>
-                                    </div>
-                                </li>
-                                <li>
-                                    <span data-icon="doc-app" data-size="lg"></span>
-                                    <div>
-                                        <a class="feed__title" href="#" data-query="The Macintosh Repository">The Macintosh Repository</a>
-                                        <p class="feed__desc">Vintage Mac software, games, and disk images.</p>
-                                    </div>
-                                </li>
-                                <li>
-                                    <span data-icon="folder" data-size="lg"></span>
-                                    <div>
-                                        <a class="feed__title" href="#" data-query="MacStuff Archives">MacStuff Archives</a>
-                                        <p class="feed__desc">Interim menus, system folders, and Finder tips.</p>
-                                    </div>
-                                </li>
-                                <li>
-                                    <span data-icon="doc" data-size="lg"></span>
-                                    <div>
-                                        <a class="feed__title" href="#" data-query="HyperCard Explorer">HyperCard Explorer</a>
-                                        <p class="feed__desc">Browse early hypermedia projects and user stacks.</p>
-                                    </div>
-                                </li>
-                            </ul>
-                            <div class="feed__more">
-                                <button type="button" class="btn">View More →</button>
-                            </div>
-                        </div>
+                        <div class="window__body mac-scroll"></div>
                     </section>
 
                     <!-- Right column: Discovery, then Disk Status -->
@@ -174,7 +142,7 @@
          data-icons="macstuff,folder,scrap,trash"></div>
 
     <footer id="statusbar" class="statusbar"
-            data-text="All rights reserved © •၊၊||၊|။||||။၊|။||||။၊|။|||။| 0:17"></footer>
+            data-text="Finder Search v1.0 · © 1984-2026 Ctrl-F Network · All Rights Reserved"></footer>
 
 </body>
 </html>

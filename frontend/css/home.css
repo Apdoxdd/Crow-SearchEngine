@@ -272,8 +272,9 @@
     font-size: calc(14 * var(--u));
 }
 
-/* ---------- Trending & Popular Results ---------- */
-.feed li {
+/* ---------- Trending & Popular Results ----------
+   The rows come from frontend/data/links.json (links-panel.js). */
+.links__item {
     display: flex;
     align-items: center;
     gap: calc(12 * var(--u));
@@ -281,33 +282,53 @@
     padding: calc(3 * var(--u)) 0;
 }
 
-.feed .icon-slot {
+.links__item .icon-slot {
     flex: none;
-    width: calc(34 * var(--u));
-    height: calc(40 * var(--u));
+    width: calc(36 * var(--u));
+    height: calc(36 * var(--u));
 }
 
-.feed__title {
+.links__text {
+    flex: 1;
+    min-width: 0;
+}
+
+.links__title {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: top;
+
     font-size: calc(17.7 * var(--u));
     font-weight: 700;
     line-height: calc(21 * var(--u));
 }
 
-.feed__desc {
+.links__desc {
     margin-top: calc(2 * var(--u));
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
     font-size: calc(15.9 * var(--u));
     line-height: calc(18 * var(--u));
 }
 
-.feed__more {
-    display: flex;
-    justify-content: center;
-    padding-top: calc(8 * var(--u));
+/* Messages: no links yet, a mistake in links.json, skipped entries. */
+.links__note {
+    padding: calc(6 * var(--u)) 0;
+    font-size: calc(14 * var(--u));
+    line-height: 1.3;
+    overflow-wrap: anywhere;
 }
 
-.feed__more .btn {
-    padding: calc(5 * var(--u)) calc(16 * var(--u));
-    font-size: calc(15.5 * var(--u));
+.links__note--error {
+    margin-bottom: calc(4 * var(--u));
+    padding: calc(6 * var(--u)) calc(8 * var(--u));
+    background: var(--ink);
+    color: var(--paper);
 }
 
 /* ---------- Disk Status ---------- */

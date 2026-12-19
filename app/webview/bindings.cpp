@@ -41,6 +41,11 @@ namespace
     constexpr std::size_t kMaxHistory = 200;
     constexpr std::size_t kMaxQueryLength = 500;   // bytes
 
+    // Trending links (frontend/data/links.json) limits.
+    constexpr std::size_t kMaxLinks = 200;
+    constexpr std::size_t kMaxTitleLength = 200;          // bytes
+    constexpr std::size_t kMaxDescriptionLength = 300;    // bytes
+
 
     bool startsWithIgnoreCase(const std::string& text, const std::string& prefix)
     {
@@ -169,6 +174,28 @@ namespace
     }
 
 
+    // Cuts text to at most maxBytes without splitting a multi-byte character.
+    std::string limitBytes(std::string text, std::size_t maxBytes)
+    {
+        if (text.size() <= maxBytes)
+        {
+            return text;
+        }
+
+        std::size_t cut = maxBytes;
+
+        while (cut > 0
+               && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80)
+        {
+            --cut;
+        }
+
+        text.resize(cut);
+
+        return text;
+    }
+
+
     // ---------- Search history ----------
     // Kept in a small JSON file next to the database:
     //   { "entries": [ { "query": "...", "time": 1734430000 }, ... ] }
@@ -191,8 +218,8 @@ namespace
     }
 
 
-    // "  mac   os " -> "mac os", and never longer than kMaxQueryLength bytes.
-    std::string cleanQuery(const std::string& text)
+    // "  mac   os " -> "mac os": no leading, trailing or repeated spaces.
+    std::string collapseSpaces(const std::string& text)
     {
         std::string result;
         bool pendingSpace = false;
@@ -214,21 +241,14 @@ namespace
             result += c;
         }
 
-        if (result.size() > kMaxQueryLength)
-        {
-            // Do not cut a multi-byte character in half.
-            std::size_t cut = kMaxQueryLength;
-
-            while (cut > 0
-                   && (static_cast<unsigned char>(result[cut]) & 0xC0) == 0x80)
-            {
-                --cut;
-            }
-
-            result.resize(cut);
-        }
-
         return result;
+    }
+
+
+    // A search, tidied up and never longer than kMaxQueryLength bytes.
+    std::string cleanQuery(const std::string& text)
+    {
+        return limitBytes(collapseSpaces(text), kMaxQueryLength);
     }
 
 
@@ -332,6 +352,114 @@ namespace
                 {"time", entry.time}
             });
         }
+
+        return response;
+    }
+
+
+    // ---------- Trending links ----------
+    // frontend/data/links.json, edited by hand:
+    //   { "links": [ { "title": "...", "url": "https://...", "description": "..." } ] }
+    // (a bare [ ... ] list also works). Only "url" is required.
+
+    std::filesystem::path linksPath()
+    {
+        return std::filesystem::path(CROW_SOURCE_DIR)
+             / "frontend" / "data" / "links.json";
+    }
+
+
+    // A text field of a link entry: tidied up, limited in length, "" if missing.
+    std::string linkText(const json& item, const char* key, std::size_t maxBytes)
+    {
+        if (!item.contains(key) || !item[key].is_string())
+        {
+            return {};
+        }
+
+        return limitBytes(collapseSpaces(item[key].get<std::string>()), maxBytes);
+    }
+
+
+    // Reads links.json. The file is read on every call, so edits show up
+    // without restarting the app.
+    json readLinks(const std::filesystem::path& path)
+    {
+        json response;
+
+        response["path"] = path.string();
+
+        std::ifstream file(path);
+
+        if (!file)
+        {
+            response["success"] = false;
+            response["error"] = "links.json was not found.";
+            return response;
+        }
+
+        json data;
+
+        try
+        {
+            data = json::parse(file);
+        }
+        catch (const json::parse_error& e)
+        {
+            response["success"] = false;
+            response["error"] = std::string("links.json has a mistake: ") + e.what();
+            return response;
+        }
+
+        const json* list = nullptr;
+
+        if (data.is_array())
+        {
+            list = &data;
+        }
+        else if (data.is_object() && data.contains("links") && data["links"].is_array())
+        {
+            list = &data["links"];
+        }
+
+        if (list == nullptr)
+        {
+            response["success"] = false;
+            response["error"] = "links.json must contain a \"links\" list.";
+            return response;
+        }
+
+        response["links"] = json::array();
+
+        std::size_t skipped = 0;
+
+        for (const auto& item : *list)
+        {
+            if (response["links"].size() >= kMaxLinks
+                || !item.is_object()
+                || !item.contains("url") || !item["url"].is_string())
+            {
+                ++skipped;
+                continue;
+            }
+
+            const std::string url = collapseSpaces(item["url"].get<std::string>());
+
+            if (!isHttpUrl(url))
+            {
+                ++skipped;
+                continue;
+            }
+
+            response["links"].push_back({
+                {"title", linkText(item, "title", kMaxTitleLength)},
+                {"url", url},
+                {"description", linkText(item, "description", kMaxDescriptionLength)}
+            });
+        }
+
+        response["skipped"] = skipped;
+        response["success"] = true;
 
         return response;
     }
@@ -621,6 +749,20 @@ void registerBindings(webview::webview& w, engine& eng)
             }
 
             return toJsonString(json{{"success", true}});
+        }
+        catch (const std::exception& e)
+        {
+            return toJsonString(failure(e));
+        }
+    });
+
+
+    // ---------- Trending links (frontend/data/links.json) ----------
+    w.bind("crowLinksList", [](const std::string&) -> std::string
+    {
+        try
+        {
+            return toJsonString(readLinks(linksPath()));
         }
         catch (const std::exception& e)
         {

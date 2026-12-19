@@ -9,6 +9,8 @@
 //   CrowAPI.historyAdd(query)    -> { success } or null
 //   CrowAPI.historyRemove(query) -> { success } or null
 //   CrowAPI.historyClear()       -> { success } or null
+//   CrowAPI.linksList()          -> { success, links: [{ title, url, description }],
+//                                     skipped, path, error? } or null
 
 (function () {
     "use strict";
@@ -97,6 +99,40 @@
         async historyClear() {
 
             return callNative("crowHistoryClear");
+        },
+
+
+        // The links for the "Trending & Popular Results" window
+        // (frontend/data/links.json). Resolves to null when nothing can
+        // supply them (a plain browser that is not served over http).
+        async linksList() {
+
+            const native = await callNative("crowLinksList");
+
+            if (native !== null) {
+                return native;
+            }
+
+            // Browser preview: only works when the page is served over http.
+            try {
+                const response = await fetch("../data/links.json", { cache: "no-store" });
+
+                if (!response.ok) {
+                    return null;
+                }
+
+                const data = await response.json();
+                const list = Array.isArray(data) ? data : data.links;
+
+                return {
+                    success: true,
+                    links: Array.isArray(list) ? list : [],
+                    skipped: 0,
+                    path: "frontend/data/links.json"
+                };
+            } catch (error) {
+                return null;
+            }
         }
 
     };

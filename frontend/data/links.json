@@ -1,0 +1,19 @@
+{
+  "links": [
+    {
+      "title": "Crow Search Engine on GitHub",
+      "url": "https://github.com/Apdoxdd/Crow-SearchEngine",
+      "description": "The source code of this search engine."
+    },
+    {
+      "title": "My LinkedIn",
+      "url": "https://www.linkedin.com/in/your-name",
+      "description": "Replace this with your own profile link."
+    },
+    {
+      "title": "Classic Mac OS",
+      "url": "https://en.wikipedia.org/wiki/Classic_Mac_OS",
+      "description": "Any other site gets the globe icon."
+    }
+  ]
+}
